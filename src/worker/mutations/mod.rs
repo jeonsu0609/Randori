@@ -48,11 +48,12 @@ use super::{
     Mutation,
     git_util::{AuthContext, get_git_remote_names},
     gui_util::{REDO_OP_DESC_PREFIX, UNDO_OP_DESC_PREFIX, WorkspaceSession, restored_operation},
+    queries,
 };
 
 use crate::messages::mutations::{
-    ExternalDiff, ExternalResolve, ForgetWorkspace, GitFetch, GitPush, GitRefspec, MutationOptions,
-    MutationResult, RedoOperation, RenameWorkspace, UndoOperation,
+    ExternalDiff, ExternalResolve, FileResolution, ForgetWorkspace, GitFetch, GitPush, GitRefspec,
+    MutationOptions, MutationResult, RedoOperation, RenameWorkspace, ResolveFile, UndoOperation,
 };
 
 /// `text` as jj keeps a description: without the blank lines around it, and
@@ -177,6 +178,107 @@ impl Mutation for ExternalDiff {
         });
 
         Ok(MutationResult::Unchanged)
+    }
+}
+
+#[async_trait(?Send)]
+impl Mutation for ResolveFile {
+    async fn execute(
+        self: Box<Self>,
+        ws: &mut WorkspaceSession,
+        _options: &MutationOptions,
+    ) -> Result<MutationResult> {
+        // the transaction snapshots first, so the file is as it is on disk
+        let mut tx = ws.start_transaction().await?;
+        let commit = ws.resolve_change_id(&self.id)?;
+
+        if ws.check_immutable(vec![commit.id().clone()])? {
+            precondition!("Revision is immutable");
+        }
+        // the conflicts were chosen in the revision as it was read: what
+        // changed since would be written over
+        if commit.id().hex() != self.id.commit.hex {
+            precondition!(
+                "The revision changed since its conflicts were read: they are read again"
+            );
+        }
+
+        let tree = commit.tree();
+        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let value = tree.path_value(repo_path).await?;
+        if value.is_resolved() {
+            precondition!("{} has no conflict in this revision", self.path.repo_path);
+        }
+
+        let new_tree = match self.resolution {
+            FileResolution::Side(side) => {
+                // jj's own `:ours` and `:theirs`: one side's whole file
+                let name = match side {
+                    0 => ":ours",
+                    1 => ":theirs",
+                    _ => precondition!("A conflict has two sides to take"),
+                };
+                let editor = MergeEditor::with_name(
+                    name,
+                    &ws.data.workspace_settings,
+                    ws.data.path_converter.clone(),
+                    ConflictMarkerStyle::Git,
+                )
+                .context("failed to load jj's built-in merge tool")?;
+                match editor.edit_files(&Ui::null(), &tree, &[repo_path]).await {
+                    Ok((new_tree, _)) => new_tree,
+                    Err(ConflictResolveError::EmptyOrUnchanged) => {
+                        return Ok(MutationResult::Unchanged);
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            FileResolution::Text(text) => {
+                let store = ws.repo().store().clone();
+                let Some(file) = conflicts::try_materialize_file_conflict_value(
+                    &store,
+                    repo_path,
+                    &value,
+                    tree.labels(),
+                )
+                .await?
+                else {
+                    precondition!("{}", queries::NOT_A_FILE);
+                };
+                if let Some(refusal) = queries::conflict_text_refusal(&file) {
+                    precondition!("{refusal}");
+                }
+                // the executable bit as jj merges it (no side deletes the
+                // file, so it is merged)
+                let executable = file.executable.unwrap_or(false);
+                let blob = store.write_file(repo_path, &mut text.as_bytes()).await?;
+                change::update_tree_entry(&store, &tree, repo_path, blob, executable).await?
+            }
+        };
+
+        if new_tree.tree_ids() == tree.tree_ids() {
+            return Ok(MutationResult::Unchanged);
+        }
+
+        tx.repo_mut()
+            .rewrite_commit(&commit)
+            .set_tree(new_tree)
+            .write()
+            .await?;
+
+        match ws
+            .finish_transaction(
+                tx,
+                format!("resolve {} in {}", self.path.repo_path, commit.id().hex()),
+            )
+            .await?
+        {
+            Some(new_status) => Ok(MutationResult::Updated {
+                new_status,
+                new_selection: None,
+            }),
+            None => Ok(MutationResult::Unchanged),
+        }
     }
 }
 

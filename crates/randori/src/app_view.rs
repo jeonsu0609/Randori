@@ -635,6 +635,11 @@ impl RandoriApp {
                     Box::new(repo::OpenFileBlame),
                 ),
                 (
+                    "Resolve the file's conflicts",
+                    IconName::TriangleAlert,
+                    Box::new(repo::OpenFileResolve),
+                ),
+                (
                     "File history",
                     IconName::GitGraph,
                     Box::new(repo::OpenFileHistory),

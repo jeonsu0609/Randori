@@ -66,7 +66,8 @@ pub(super) fn file_menu(
     use actions::*;
     let menu = menu.action_context(focus);
     let menu = if has_conflict {
-        menu.menu("Resolve in merge tool", Box::new(ResolveInTool))
+        menu.menu("Resolve conflicts", Box::new(OpenFileResolve))
+            .menu("Resolve in merge tool", Box::new(ResolveInTool))
             .separator()
     } else {
         menu

@@ -863,7 +863,7 @@ mod tests {
     use crate::{
         messages::{
             ChangeLocation, ChangeRange, MultilineString, RevSet,
-            mutations::{CreateRevision, DescribeRevision},
+            mutations::{CreateRevision, DescribeRevision, FileResolution, ResolveFile},
             queries::RevsResult,
         },
         worker::{
@@ -1731,16 +1731,10 @@ mod tests {
         Ok(())
     }
 
-    /// A conflict a revision's own change makes is one of its changes, once,
-    /// marked as conflicted, and in its conflicts as well.
-    #[tokio::test]
-    async fn a_conflict_a_revision_makes_is_one_of_its_changes() -> anyhow::Result<()> {
-        let repo = mkrepo();
-        let mut session = WorkerSession::default();
-        let mut ws = session.load_workspace(repo.path()).await?;
-
-        // as in move_hunk_unrelated_different_structure_creates_conflict: the
-        // working copy's b.txt ends in a conflict its parent does not have
+    /// Moves b.txt's "1 -> 11" hunk onto the working copy, whose b.txt has a
+    /// line more: as in move_hunk_unrelated_different_structure_creates_conflict,
+    /// the working copy's b.txt ends in a conflict its parent does not have.
+    async fn conflict_in_the_working_copy(ws: &mut WorkspaceSession<'_>) -> anyhow::Result<()> {
         let result = MoveHunk {
             from_id: revs::hunk_source(),
             to_id: revs::working_copy().commit,
@@ -1758,9 +1752,20 @@ mod tests {
                 },
             },
         }
-        .execute_unboxed(&mut ws)
+        .execute_unboxed(ws)
         .await?;
         assert_matches!(result, MutationResult::Updated { .. });
+        Ok(())
+    }
+
+    /// A conflict a revision's own change makes is one of its changes, once,
+    /// marked as conflicted, and in its conflicts as well.
+    #[tokio::test]
+    async fn a_conflict_a_revision_makes_is_one_of_its_changes() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
 
         let RevsResult::Detail {
             changes, conflicts, ..
@@ -1780,6 +1785,320 @@ mod tests {
                 .any(|conflict| conflict.path.repo_path == "b.txt")
         );
 
+        Ok(())
+    }
+
+    /// The working copy's b.txt: its sides' file ids while in conflict, else
+    /// its one file id.
+    async fn b_txt(ws: &WorkspaceSession<'_>) -> anyhow::Result<Vec<jj_lib::backend::FileId>> {
+        let commit = get_by_chid(ws, &revs::working_copy())?;
+        let path = jj_lib::repo_path::RepoPath::from_internal_string("b.txt")?;
+        let value = commit.tree().path_value(path).await?;
+        Ok(value
+            .adds()
+            .filter_map(|side| match side {
+                Some(jj_lib::backend::TreeValue::File { id, .. }) => Some(id.clone()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// `resolution` for the working copy's b.txt, the working copy as it is
+    /// now (its commit, as the app reads it before choosing).
+    async fn resolve_b_txt(
+        ws: &WorkspaceSession<'_>,
+        resolution: FileResolution,
+    ) -> anyhow::Result<ResolveFile> {
+        let header =
+            queries::query_revision(ws, &revs::working_copy())?.expect("working copy exists");
+        Ok(ResolveFile {
+            id: header.id,
+            path: TreePath {
+                repo_path: "b.txt".to_owned(),
+                relative_path: "".into(),
+            },
+            resolution,
+        })
+    }
+
+    /// The text chosen becomes the file, and the revision has no conflict.
+    #[tokio::test]
+    async fn a_conflict_is_resolved_with_its_text() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+
+        let result = resolve_b_txt(&ws, FileResolution::Text("11\n2\n".to_owned()))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(result, MutationResult::Updated { .. });
+
+        let header =
+            queries::query_revision(&ws, &revs::working_copy())?.expect("working copy exists");
+        assert!(!header.has_conflict);
+        let commit = get_by_chid(&ws, &revs::working_copy())?;
+        let path = jj_lib::repo_path::RepoPath::from_internal_string("b.txt")?;
+        let content = read_file_content(ws.repo().store(), &commit.tree(), path).await?;
+        assert_eq!(String::from_utf8_lossy(&content), "11\n2\n");
+        Ok(())
+    }
+
+    /// A side taken whole is that side's file, as jj's `:ours` and `:theirs`.
+    #[tokio::test]
+    async fn a_conflict_is_resolved_with_one_side() -> anyhow::Result<()> {
+        for side in [0, 1] {
+            let repo = mkrepo();
+            let mut session = WorkerSession::default();
+            let mut ws = session.load_workspace(repo.path()).await?;
+            conflict_in_the_working_copy(&mut ws).await?;
+            let sides = b_txt(&ws).await?;
+            assert_eq!(sides.len(), 2, "a two-sided conflict");
+
+            let result = resolve_b_txt(&ws, FileResolution::Side(side))
+                .await?
+                .execute_unboxed(&mut ws)
+                .await?;
+            assert_matches!(result, MutationResult::Updated { .. });
+            assert_eq!(b_txt(&ws).await?, [sides[side].clone()]);
+        }
+        Ok(())
+    }
+
+    /// Conflicts chosen in the revision as it was before it changed (here:
+    /// the commit before the conflict was made) are refused, the file left.
+    #[tokio::test]
+    async fn a_resolution_of_a_revision_since_changed_is_refused() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+
+        let result = ResolveFile {
+            id: revs::working_copy(),
+            ..resolve_b_txt(&ws, FileResolution::Text("11\n2\n".to_owned())).await?
+        }
+        .execute_unboxed(&mut ws)
+        .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message.contains("changed since")
+        );
+        assert_eq!(b_txt(&ws).await?.len(), 2, "still in conflict");
+        Ok(())
+    }
+
+    /// A file with no conflict, or an immutable revision, is refused.
+    #[tokio::test]
+    async fn a_resolution_needs_a_conflict_in_a_mutable_revision() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        let result = resolve_b_txt(&ws, FileResolution::Side(0))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(result, MutationResult::PreconditionError { .. });
+
+        let result = ResolveFile {
+            id: revs::immutable_bookmark(),
+            ..resolve_b_txt(&ws, FileResolution::Side(0)).await?
+        }
+        .execute_unboxed(&mut ws)
+        .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message.contains("immutable")
+        );
+        Ok(())
+    }
+
+    /// The working copy's b.txt conflict (`conflict_in_the_working_copy`),
+    /// its side `side` (0 or 1) replaced: by a file of `bytes`, or by none
+    /// (the side deletes the file).
+    async fn replace_b_txt_side(
+        ws: &mut WorkspaceSession<'_>,
+        side: usize,
+        bytes: Option<&[u8]>,
+    ) -> anyhow::Result<()> {
+        let value = match bytes {
+            Some(mut bytes) => {
+                let path = RepoPath::from_internal_string("b.txt")?;
+                Some(TreeValue::File {
+                    id: ws.repo().store().write_file(path, &mut bytes).await?,
+                    executable: false,
+                    copy_id: CopyId::placeholder(),
+                })
+            }
+            None => None,
+        };
+        replace_b_txt_side_with(ws, side, value).await
+    }
+
+    /// `replace_b_txt_side` with any value: a symlink, say.
+    async fn replace_b_txt_side_with(
+        ws: &mut WorkspaceSession<'_>,
+        side: usize,
+        value: Option<TreeValue>,
+    ) -> anyhow::Result<()> {
+        let mut tx = ws.start_transaction().await?;
+        let commit = get_by_chid(ws, &revs::working_copy())?;
+        let path = RepoPath::from_internal_string("b.txt")?;
+        let tree = commit.tree();
+        // add, remove, add: the sides are the first and the third
+        let mut values: Vec<_> = tree.path_value(path).await?.iter().cloned().collect();
+        assert_eq!(values.len(), 3, "a two-sided conflict");
+        values[side * 2] = value;
+        let mut builder = MergedTreeBuilder::new(tree);
+        builder.set_or_remove_merge(path.to_owned(), Merge::from_vec(values))?;
+        let new_tree = builder.write_tree().await?;
+        tx.repo_mut()
+            .rewrite_commit(&commit)
+            .set_tree(new_tree)
+            .write()
+            .await?;
+        ws.finish_transaction(tx, "replace a side of b.txt").await?;
+        Ok(())
+    }
+
+    /// The working copy's b.txt as the app reads it.
+    async fn b_txt_content(
+        ws: &WorkspaceSession<'_>,
+    ) -> anyhow::Result<crate::messages::queries::FileContent> {
+        let header =
+            queries::query_revision(ws, &revs::working_copy())?.expect("working copy exists");
+        queries::query_file(
+            ws,
+            &header.id,
+            &TreePath {
+                repo_path: "b.txt".to_owned(),
+                relative_path: "".into(),
+            },
+        )
+        .await
+    }
+
+    /// A side that is not UTF-8 is read lossily: its text is not written
+    /// back (the bytes outside the conflicts would change), and the side
+    /// is still taken whole.
+    #[tokio::test]
+    async fn a_conflict_not_in_utf8_is_resolved_by_a_side_only() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+        replace_b_txt_side(&mut ws, 1, Some(b"\xc7\xd1\xb1\xdb\n2\n")).await?;
+
+        let content = b_txt_content(&ws).await?;
+        assert!(!content.binary);
+        assert_matches!(content.unwritable, Some(reason) if reason.contains("UTF-8"));
+
+        let sides = b_txt(&ws).await?;
+        let result = resolve_b_txt(&ws, FileResolution::Text("11\n2\n".to_owned()))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message.contains("UTF-8")
+        );
+        assert_eq!(b_txt(&ws).await?, sides, "the conflict is left");
+
+        let result = resolve_b_txt(&ws, FileResolution::Side(1))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(result, MutationResult::Updated { .. });
+        assert_eq!(b_txt(&ws).await?, [sides[1].clone()]);
+        Ok(())
+    }
+
+    /// A side with a NUL byte makes the file binary, as an unconflicted one.
+    #[tokio::test]
+    async fn a_conflict_with_a_binary_side_is_read_as_binary() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+        replace_b_txt_side(&mut ws, 1, Some(b"1\0\n2\n")).await?;
+
+        let content = b_txt_content(&ws).await?;
+        assert!(content.binary);
+        assert!(content.text.is_empty());
+        // the other side deleting the file too: binary still
+        replace_b_txt_side(&mut ws, 0, None).await?;
+        assert!(b_txt_content(&ws).await?.binary);
+
+        let result = resolve_b_txt(&ws, FileResolution::Text("11\n2\n".to_owned()))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message.contains("binary")
+        );
+        Ok(())
+    }
+
+    /// A side that is a symlink is no file conflict: no text is written, and
+    /// the reason is given.
+    #[tokio::test]
+    async fn a_conflict_with_a_side_not_a_file_is_not_written_as_text() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+        let path = RepoPath::from_internal_string("b.txt")?;
+        let link = ws.repo().store().write_symlink(path, "a.txt").await?;
+        replace_b_txt_side_with(&mut ws, 1, Some(TreeValue::Symlink(link))).await?;
+
+        let content = b_txt_content(&ws).await?;
+        assert_eq!(content.unwritable.as_deref(), Some(queries::NOT_A_FILE));
+
+        let result = resolve_b_txt(&ws, FileResolution::Text("11\n2\n".to_owned()))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message == queries::NOT_A_FILE
+        );
+        Ok(())
+    }
+
+    /// A side that deletes the file reads as empty: text would leave an empty
+    /// file where that side has none, so only a side is taken, and taking it
+    /// deletes the file.
+    #[tokio::test]
+    async fn a_conflict_with_a_deleting_side_is_resolved_by_a_side_only() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+        conflict_in_the_working_copy(&mut ws).await?;
+        replace_b_txt_side(&mut ws, 1, None).await?;
+
+        let content = b_txt_content(&ws).await?;
+        assert_matches!(content.unwritable, Some(reason) if reason.contains("deletes"));
+
+        let result = resolve_b_txt(&ws, FileResolution::Text(String::new()))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(
+            result,
+            MutationResult::PreconditionError { message } if message.contains("deletes")
+        );
+
+        let result = resolve_b_txt(&ws, FileResolution::Side(1))
+            .await?
+            .execute_unboxed(&mut ws)
+            .await?;
+        assert_matches!(result, MutationResult::Updated { .. });
+        let commit = get_by_chid(&ws, &revs::working_copy())?;
+        let path = RepoPath::from_internal_string("b.txt")?;
+        assert!(commit.tree().path_value(path).await?.is_absent());
         Ok(())
     }
 
