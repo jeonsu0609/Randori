@@ -102,6 +102,14 @@ impl RepoView {
             view.open_focus(FocusTab::Blame, false, window, cx)
         }))
         .on_action(
+            cx.listener(|view, _: &actions::OpenFileResolve, window, cx| {
+                if view.blocked_by_comparison(window, cx) {
+                    return;
+                }
+                view.open_focus(FocusTab::Resolve, false, window, cx)
+            }),
+        )
+        .on_action(
             cx.listener(|view, _: &actions::OpenFileHistory, window, cx| {
                 if !view.blocked_by_comparison(window, cx) {
                     view.open_focus(FocusTab::Diff, true, window, cx)

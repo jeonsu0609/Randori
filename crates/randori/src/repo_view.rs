@@ -161,6 +161,8 @@ pub mod actions {
             OpenFileDiff,
             OpenFileView,
             OpenFileBlame,
+            // a conflicted file's conflicts, a side chosen for each
+            OpenFileResolve,
             OpenFileHistory,
             CloseFileFocus,
             ClosePull,
@@ -1214,6 +1216,90 @@ impl RepoView {
             .map(|file| (file.path().to_string(), file.status()))
             .collect();
         (conflicted, shown)
+    }
+
+    /// The full view's Resolve tab: the revision shown (its change id),
+    /// whether it keeps the conflict from its parent and where that began,
+    /// and how many conflicts have a side chosen, of how many (the tests').
+    #[cfg(test)]
+    pub(crate) fn resolve_shown(&self, cx: &App) -> Option<ResolveShown> {
+        let focus = self.center.file()?;
+        (focus.tab == focus::FocusTab::Resolve).then(|| {
+            (
+                focus.rev.id.change.hex.clone(),
+                focus.kept_conflict(),
+                focus.origin_change(),
+                self.focus_resolve_progress(cx),
+            )
+        })
+    }
+
+    /// Chooses `resolution` for conflict `ix` of the Resolve tab, as its
+    /// buttons do (the tests').
+    #[cfg(test)]
+    pub(crate) fn choose_conflict(
+        &mut self,
+        ix: usize,
+        resolution: gpui_kit::component::diff::DiffConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.center.file() else {
+            return;
+        };
+        let path = focus.path.repo_path.clone();
+        focus.resolve.update(cx, |state, cx| {
+            state.resolve_conflict(&path, ix, Some(resolution), cx)
+        });
+        cx.notify();
+    }
+
+    /// The Resolve tab's Save, Take and Go to buttons (the tests').
+    #[cfg(test)]
+    pub(crate) fn click_save_resolution(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_focus_resolution(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn click_take_side(
+        &mut self,
+        side: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_focus_side(side, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn click_conflict_origin(&mut self, cx: &mut Context<Self>) {
+        self.go_to_conflict_origin(cx);
+    }
+
+    /// Why the Resolve tab saves no text, if it says (the tests').
+    #[cfg(test)]
+    pub(crate) fn resolve_unwritable(&self) -> Option<String> {
+        self.center.file().and_then(|focus| focus.unwritable())
+    }
+
+    /// The note the Resolve tab shows instead of conflicts (the tests').
+    #[cfg(test)]
+    pub(crate) fn resolve_note(&self) -> Option<String> {
+        self.center.file().and_then(|focus| focus.resolve_note())
+    }
+
+    /// The commit the full view shows (the tests').
+    #[cfg(test)]
+    pub(crate) fn focus_commit(&self) -> Option<String> {
+        self.center
+            .file()
+            .map(|focus| focus.rev.id.commit.hex.clone())
+    }
+
+    /// The tab of the full view open, if any (the tests').
+    #[cfg(test)]
+    pub(crate) fn focus_tab_resolving(&self) -> Option<bool> {
+        self.center
+            .file()
+            .map(|focus| focus.tab == focus::FocusTab::Resolve)
     }
 
     /// The inspector's file list as text: a folder as `name/` after `+` or
@@ -2273,6 +2359,12 @@ fn field_text(query: &str, default: &str) -> String {
         query.to_owned()
     }
 }
+
+/// The full view's Resolve tab, as `resolve_shown` reads it: the
+/// revision's change id, whether it keeps the conflict, where that began,
+/// and the conflicts chosen of how many.
+#[cfg(test)]
+pub(crate) type ResolveShown = (String, bool, Option<String>, Option<(usize, usize)>);
 
 /// A file list's rows as text: a folder as `name/` after `+` or `-` (open or
 /// closed), a changed file of `detail` as `*path`, an unchanged one by its

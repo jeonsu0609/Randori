@@ -1468,14 +1468,19 @@ fn all_files_list_and_show_the_unchanged_ones(cx: &mut TestAppContext) {
 /// "one": "two" changes c/f.txt into a conflict, and the working copy on it
 /// adds other.txt and keeps the conflict.
 fn conflict_repo(holder: &Path) -> std::path::PathBuf {
+    conflict_repo_of(holder, b"one\n", b"two\n")
+}
+
+/// `conflict_repo` with c/f.txt as `one` in "one" and as `two` in "two".
+fn conflict_repo_of(holder: &Path, one: &[u8], two: &[u8]) -> std::path::PathBuf {
     let dir = &init(holder);
     std::fs::create_dir(dir.join("c")).unwrap();
     std::fs::write(dir.join("c/f.txt"), "x\n").unwrap();
     jj(dir, &["commit", "-m", "base"]);
-    std::fs::write(dir.join("c/f.txt"), "one\n").unwrap();
+    std::fs::write(dir.join("c/f.txt"), one).unwrap();
     jj(dir, &["commit", "-m", "one"]);
     jj(dir, &["new", "@--"]);
-    std::fs::write(dir.join("c/f.txt"), "two\n").unwrap();
+    std::fs::write(dir.join("c/f.txt"), two).unwrap();
     jj(dir, &["commit", "-m", "two"]);
     std::fs::write(dir.join("other.txt"), "o\n").unwrap();
     jj(
@@ -1605,6 +1610,297 @@ fn a_kept_conflict_is_nothing_to_commit_or_move(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.summaries(cx)).0, "fix");
     keys(&view, "secondary-enter", cx);
     assert_eq!(changed(&repo, "@-"), "other.txt");
+}
+
+/// `rev`'s change id, in full.
+fn change_of(repo: &Path, rev: &str) -> String {
+    jj(
+        repo,
+        &[
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            rev,
+            "-T",
+            "change_id",
+        ],
+    )
+}
+
+/// The revisions in conflict, by description.
+fn conflicted(repo: &Path) -> String {
+    jj(
+        repo,
+        &[
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "conflicts()",
+            "-T",
+            "description.first_line() ++ \" \"",
+        ],
+    )
+}
+
+/// The conflict of "two" (see `conflict_repo`) resolved where it is made: a
+/// side chosen for its one conflict and saved, "two" has its own line and
+/// no revision is in conflict; the full view goes back to its diff.
+#[gpui::test]
+fn a_conflict_is_resolved_where_it_is_made(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffConflictResolution;
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflict_repo(dir.path());
+    let two = change_of(&repo, "description(exact:\"two\n\")");
+    let (view, cx) = open(&repo, cx);
+    keys(&view, "down", cx);
+    view.update(cx, |view, cx| view.click_changed("c/f.txt", false, cx));
+    view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+    cx.dispatch_action(crate::repo_view::actions::OpenFileResolve);
+    settle(&view, cx);
+    let shown = |view: &Entity<RepoView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.resolve_shown(cx))
+    };
+    assert_eq!(
+        shown(&view, cx),
+        Some((two.clone(), false, None, Some((0, 1))))
+    );
+
+    view.update(cx, |view, cx| {
+        view.choose_conflict(0, DiffConflictResolution::Incoming, cx)
+    });
+    assert_eq!(shown(&view, cx).and_then(|shown| shown.3), Some((1, 1)));
+    view.update_in(cx, |view, window, cx| {
+        view.click_save_resolution(window, cx)
+    });
+    settle(&view, cx);
+    let two_rev = "description(exact:\"two\n\")";
+    assert_eq!(
+        jj(
+            &repo,
+            &[
+                "--ignore-working-copy",
+                "file",
+                "show",
+                "-r",
+                two_rev,
+                "c/f.txt"
+            ]
+        ),
+        "two\n"
+    );
+    assert_eq!(conflicted(&repo), "");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.focus_tab_resolving()),
+        Some(false)
+    );
+}
+
+/// A conflict the working copy keeps from "two": the tab says where it
+/// began, keeps a side chosen when the working copy is read again, goes
+/// there, and takes a side's whole file there (jj's `:theirs`), so neither
+/// is in conflict any more.
+#[gpui::test]
+fn a_kept_conflict_is_resolved_where_it_began(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffConflictResolution;
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflict_repo(dir.path());
+    let two = change_of(&repo, "description(exact:\"two\n\")");
+    let working_copy = change_of(&repo, "@");
+    let (view, cx) = open(&repo, cx);
+    view.update(cx, |view, cx| view.click_changed("c/f.txt", false, cx));
+    view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+    cx.dispatch_action(crate::repo_view::actions::OpenFileResolve);
+    settle(&view, cx);
+    let shown = |view: &Entity<RepoView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.resolve_shown(cx))
+    };
+    assert_eq!(
+        shown(&view, cx),
+        Some((working_copy.clone(), true, Some(two.clone()), Some((0, 1))))
+    );
+
+    // a side chosen, then another file changed and the working copy read
+    // again: the conflict reads the same, so the side stays chosen
+    view.update(cx, |view, cx| {
+        view.choose_conflict(0, DiffConflictResolution::Incoming, cx)
+    });
+    let commit = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.focus_commit());
+    let before = commit(cx);
+    std::fs::write(repo.join("more.txt"), "m\n").unwrap();
+    jj(&repo, &["status"]);
+    keys(&view, "secondary-r", cx);
+    assert_ne!(commit(cx), before, "the working copy was read again");
+    assert_eq!(
+        shown(&view, cx),
+        Some((working_copy, true, Some(two.clone()), Some((1, 1))))
+    );
+
+    view.update(cx, |view, cx| view.click_conflict_origin(cx));
+    settle(&view, cx);
+    assert_eq!(shown(&view, cx), Some((two, false, None, Some((0, 1)))));
+    view.update_in(cx, |view, window, cx| view.click_take_side(1, window, cx));
+    settle(&view, cx);
+    let two_rev = "description(exact:\"two\n\")";
+    assert_eq!(
+        jj(
+            &repo,
+            &[
+                "--ignore-working-copy",
+                "file",
+                "show",
+                "-r",
+                two_rev,
+                "c/f.txt"
+            ]
+        ),
+        "two\n"
+    );
+    assert_eq!(conflicted(&repo), "");
+}
+
+/// "two"'s c/f.txt as `jj file show` prints it.
+fn two_s_file(repo: &Path) -> String {
+    jj(
+        repo,
+        &[
+            "--ignore-working-copy",
+            "file",
+            "show",
+            "-r",
+            "description(exact:\"two\n\")",
+            "c/f.txt",
+        ],
+    )
+}
+
+/// `conflict_repo_of`'s conflict in "two", the Resolve tab open on it.
+fn resolve_in_two<'a>(
+    repo: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<RepoView>, &'a mut VisualTestContext) {
+    let (view, cx) = open(repo, cx);
+    keys(&view, "down", cx);
+    view.update(cx, |view, cx| view.click_changed("c/f.txt", false, cx));
+    view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+    cx.dispatch_action(crate::repo_view::actions::OpenFileResolve);
+    settle(&view, cx);
+    (view, cx)
+}
+
+/// "two" has no newline at the end of c/f.txt, so jj adds one to each side
+/// of the conflict it shows: the side saved is its own bytes, as jj's
+/// `:ours` and `:theirs` take it.
+#[gpui::test]
+fn a_side_with_no_newline_at_its_end_is_saved_as_it_is(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffConflictResolution::{Current, Incoming};
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    for (resolution, saved) in [(Current, "one\n"), (Incoming, "two")] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = conflict_repo_of(dir.path(), b"one\n", b"two");
+        let (view, cx) = resolve_in_two(&repo, cx);
+        view.update(cx, |view, cx| view.choose_conflict(0, resolution, cx));
+        view.update_in(cx, |view, window, cx| {
+            view.click_save_resolution(window, cx)
+        });
+        settle(&view, cx);
+        assert_eq!(two_s_file(&repo), saved, "{resolution:?}");
+        assert_eq!(conflicted(&repo), "");
+    }
+}
+
+/// A side not in UTF-8 is read lossily: the tab says so and saves no text,
+/// and a side is taken whole.
+#[gpui::test]
+fn a_conflict_not_in_utf8_is_only_taken_whole(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffConflictResolution;
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflict_repo_of(dir.path(), b"one\n", b"\xc7\xd1\xb1\xdb\n");
+    let (view, cx) = resolve_in_two(&repo, cx);
+    let unwritable = view.read_with(cx, |view, _| view.resolve_unwritable());
+    assert!(
+        unwritable
+            .as_deref()
+            .is_some_and(|reason| reason.contains("UTF-8")),
+        "{unwritable:?}"
+    );
+
+    view.update(cx, |view, cx| {
+        view.choose_conflict(0, DiffConflictResolution::Current, cx)
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.click_save_resolution(window, cx)
+    });
+    settle(&view, cx);
+    assert_ne!(conflicted(&repo), "", "no text is saved");
+
+    view.update_in(cx, |view, window, cx| view.click_take_side(0, window, cx));
+    settle(&view, cx);
+    assert_eq!(two_s_file(&repo), "one\n");
+    assert_eq!(conflicted(&repo), "");
+}
+
+/// "two" makes c/f.txt a symlink: no file conflict, so no markers to
+/// choose from; the tab gives the reason, and no text is saved.
+#[cfg(unix)]
+#[gpui::test]
+fn a_conflict_with_a_symlink_says_why_it_is_not_resolved_here(cx: &mut TestAppContext) {
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = &init(dir.path());
+    std::fs::create_dir(repo.join("c")).unwrap();
+    std::fs::write(repo.join("c/f.txt"), "x\n").unwrap();
+    jj(repo, &["commit", "-m", "base"]);
+    std::fs::write(repo.join("c/f.txt"), "one\n").unwrap();
+    jj(repo, &["commit", "-m", "one"]);
+    jj(repo, &["new", "@--"]);
+    std::fs::remove_file(repo.join("c/f.txt")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", repo.join("c/f.txt")).unwrap();
+    jj(repo, &["commit", "-m", "two"]);
+    jj(
+        repo,
+        &[
+            "rebase",
+            "-s",
+            "description(exact:\"two\n\")",
+            "-o",
+            "description(exact:\"one\n\")",
+        ],
+    );
+    assert_ne!(conflicted(repo), "", "a conflict of a file and a symlink");
+
+    let (view, cx) = resolve_in_two(repo, cx);
+    let note = view.read_with(cx, |view, _| view.resolve_note());
+    assert!(
+        note.as_deref()
+            .is_some_and(|note| note.contains("not a regular file")),
+        "{note:?}"
+    );
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.resolve_shown(cx))
+            .and_then(|shown| shown.3),
+        None,
+        "nothing to choose, so no Save"
+    );
 }
 
 /// The message box's handle under a description shorter than its limit

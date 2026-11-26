@@ -330,3 +330,23 @@ pub struct ExternalResolve {
     pub id: RevId,
     pub path: TreePath,
 }
+
+/// Resolves a file's conflict in a revision without a tool: the revision is
+/// rewritten with the file resolved, as `jj resolve -r` does, and jj rebases
+/// the revisions on it.
+#[derive(Deserialize, Debug)]
+pub struct ResolveFile {
+    pub id: RevId,
+    pub path: TreePath,
+    pub resolution: FileResolution,
+}
+
+/// What a conflicted file becomes.
+#[derive(Deserialize, Debug)]
+pub enum FileResolution {
+    /// This text, the conflicts chosen in it.
+    Text(String),
+    /// One side's whole file (0: the first, 1: the second), as
+    /// `jj resolve --tool :ours` or `:theirs`; two-sided conflicts only.
+    Side(usize),
+}

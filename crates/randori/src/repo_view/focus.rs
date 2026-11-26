@@ -1,9 +1,13 @@
 //! The full view of one file, GitKraken style: it takes the place of the
 //! revision list and the diff. Diff (with discard and squash on every hunk),
-//! the whole file, blame, and the file's history beside them.
+//! the whole file, blame, the file's history beside them, and for a
+//! conflicted file its conflicts to resolve.
 
+use gg_lib::messages::mutations::{FileResolution, ResolveFile};
 use gg_lib::messages::queries::{FileAnnotation, FileContent};
-use gpui_kit::component::diff::{DiffAnnotation, DiffLinePosition, DiffSide};
+use gpui_kit::component::diff::{
+    DiffAnnotation, DiffConflict, DiffConflictResolution, DiffLinePosition, DiffSide,
+};
 
 use super::lines::ShownFile;
 use super::*;
@@ -18,6 +22,9 @@ pub(super) enum FocusTab {
     Diff,
     File,
     Blame,
+    /// A conflicted file's conflicts, a side chosen for each (two-sided
+    /// conflicts only), written into the revision as `jj resolve -r` does.
+    Resolve,
 }
 
 /// Loading state of one part of the view.
@@ -62,9 +69,27 @@ pub(super) struct FileFocus {
     blame_scroll: UniformListScrollHandle,
     history: Rc<Vec<(RevHeader, RowData)>>,
     history_load: Option<Load>,
+    /// Whether `path` is in conflict in `rev`, and whether `rev` keeps that
+    /// conflict from its parent, unchanged (`FileItem::is_change`).
+    conflicted: bool,
+    kept: bool,
+    /// `path`'s conflicts in `rev` to choose from (Resolve).
+    pub(super) resolve: Entity<DiffState>,
+    resolve_load: Option<Load>,
+    /// Why the conflicts cannot be saved as text (`FileContent::unwritable`):
+    /// only a side's whole file is taken.
+    resolve_unwritable: Option<SharedString>,
+    /// What `resolve` was read from (change id, path, text): read again the
+    /// same (the working copy snapshotted, another file changed), the sides
+    /// chosen stay.
+    resolve_read: Option<(String, String, String)>,
+    /// Where a kept conflict began: the nearest revision before `rev` that
+    /// changed the file, in conflict.
+    origin: Option<RevHeader>,
     pub(super) handle: FocusHandle,
     _tasks: Vec<Task<()>>,
     _diff_events: gpui_kit::Subscription,
+    _resolve_events: gpui_kit::Subscription,
 }
 
 impl RepoView {
@@ -98,6 +123,13 @@ impl RepoView {
             cx.notify();
         });
         let file_state = cx.new(|cx| DiffState::new([], cx).with_context_lines(None));
+        let resolve = cx.new(|cx| DiffState::new([], cx).with_context_lines(None));
+        // a side chosen: the count and Save in the header follow
+        let resolve_events = cx.subscribe(&resolve, |_: &mut Self, _, event: &DiffEvent, cx| {
+            if matches!(event, DiffEvent::ConflictResolved(..)) {
+                cx.notify();
+            }
+        });
         let handle = cx.focus_handle();
         let mut focus = FileFocus {
             tab,
@@ -123,9 +155,17 @@ impl RepoView {
             blame_scroll: UniformListScrollHandle::new(),
             history: Rc::default(),
             history_load: None,
+            conflicted: false,
+            kept: false,
+            resolve,
+            resolve_load: None,
+            resolve_unwritable: None,
+            resolve_read: None,
+            origin: None,
             handle: handle.clone(),
             _tasks: Vec::new(),
             _diff_events: diff_events,
+            _resolve_events: resolve_events,
         };
         // the selected revision's detail is loaded already
         show_diff_of(&mut focus, detail, cx);
@@ -160,6 +200,8 @@ impl RepoView {
         focus.file_load = None;
         focus.blame_load = None;
         focus.history_load = None;
+        focus.resolve_load = None;
+        focus.origin = None;
         show_diff_of(focus, detail, cx);
         let history = focus.show_history;
         self.load_focus_tab(cx);
@@ -225,6 +267,8 @@ impl RepoView {
         focus.diff_load = Load::Loading;
         focus.file_load = None;
         focus.blame_load = None;
+        focus.resolve_load = None;
+        focus.origin = None;
         self.load_focus_diff(cx);
         self.load_focus_tab(cx);
         cx.notify();
@@ -329,6 +373,75 @@ impl RepoView {
                                     .file
                                     .update(cx, |state, cx| state.set_files([file], cx));
                                 Load::Ready(())
+                            }
+                            Err(err) => Load::Failed(format!("{err:#}").into()),
+                        });
+                        cx.notify();
+                    });
+                }));
+            }
+            FocusTab::Resolve if focus.resolve_load.is_none() => {
+                focus.resolve_load = Some(Load::Loading);
+                let display = path.repo_path.clone();
+                let (history_id, history_path) = (id.clone(), path.clone());
+                focus._tasks.push(cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            let content = worker.query_file(id, path)?;
+                            // newest first: the revision itself when it
+                            // changes the file, else where its conflict began
+                            let history = worker.query_file_history(history_id, history_path, 2)?;
+                            anyhow::Ok((content, history))
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        let Some(focus) =
+                            view.center.file_mut().filter(|focus| focus.key() == asked)
+                        else {
+                            return;
+                        };
+                        focus.resolve_load = Some(match result {
+                            Ok((FileContent { missing: true, .. }, _)) => {
+                                Load::Note("The file is not in this revision.".into())
+                            }
+                            Ok((FileContent { binary: true, .. }, _)) => {
+                                Load::Note("A binary file: resolve it in a merge tool.".into())
+                            }
+                            Ok((content, history)) => {
+                                focus.origin = conflict_origin(history, &asked.0);
+                                focus.resolve_unwritable =
+                                    content.unwritable.clone().map(SharedString::from);
+                                let read = (
+                                    focus.rev.id.change.hex.clone(),
+                                    display.clone(),
+                                    content.text.clone(),
+                                );
+                                if focus.resolve_read.as_ref() == Some(&read) {
+                                    Load::Ready(())
+                                } else {
+                                    match two_sided_conflicts(display, &content.text) {
+                                        Some(file) => {
+                                            focus.resolve.update(cx, |state, cx| {
+                                                state.set_files([file], cx)
+                                            });
+                                            focus.resolve_read = Some(read);
+                                            Load::Ready(())
+                                        }
+                                        None if content.text.contains("<<<<<<<") => Load::Note(
+                                            "This conflict cannot be chosen here (it has more \
+                                             than two sides, or jj's longer markers): edit the \
+                                             file in the working copy, or use a merge tool."
+                                                .into(),
+                                        ),
+                                        // a side that is not a file: no
+                                        // markers, the reason instead
+                                        None => Load::Note(
+                                            focus.resolve_unwritable.clone().unwrap_or_else(|| {
+                                                "The file has no conflict in this revision.".into()
+                                            }),
+                                        ),
+                                    }
+                                }
                             }
                             Err(err) => Load::Failed(format!("{err:#}").into()),
                         });
@@ -504,6 +617,103 @@ impl RepoView {
         ))
     }
 
+    /// The shown revision's conflicts in `path`: how many have a side chosen,
+    /// of how many.
+    pub(super) fn focus_resolve_progress(&self, cx: &App) -> Option<(usize, usize)> {
+        let focus = self.center.file()?;
+        if focus.tab != FocusTab::Resolve || !matches!(focus.resolve_load, Some(Load::Ready(()))) {
+            return None;
+        }
+        let state = focus.resolve.read(cx);
+        let file = state.files().first()?;
+        let path = file.path().as_ref();
+        let total = file.conflicts().len();
+        let chosen = (0..total)
+            .filter(|&ix| state.conflict_resolution(path, ix).is_some())
+            .count();
+        Some((chosen, total))
+    }
+
+    /// Writes the conflicts chosen into the shown revision (`jj resolve -r`):
+    /// every conflict chosen, the file writable as text.
+    pub(super) fn save_focus_resolution(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focus) = self.center.file() else {
+            return;
+        };
+        let (Some((_, _, read)), None) = (&focus.resolve_read, &focus.resolve_unwritable) else {
+            return;
+        };
+        let state = focus.resolve.read(cx);
+        let Some(file) = state.files().first() else {
+            return;
+        };
+        let chosen: Option<Vec<_>> = (0..file.conflicts().len())
+            .map(|ix| state.conflict_resolution(file.path(), ix))
+            .collect();
+        let Some(text) = chosen.and_then(|chosen| resolved_text(read, file.conflicts(), &chosen))
+        else {
+            return;
+        };
+        self.resolve_focus_file(FileResolution::Text(text), window, cx);
+    }
+
+    /// Resolves the shown file with one side's whole file (0 or 1), as jj's
+    /// `:ours` and `:theirs` do.
+    pub(super) fn take_focus_side(
+        &mut self,
+        side: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resolve_focus_file(FileResolution::Side(side), window, cx);
+    }
+
+    fn resolve_focus_file(
+        &mut self,
+        resolution: FileResolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focus) = self.center.file() else {
+            return;
+        };
+        let (rev, path) = (focus.rev.clone(), focus.path.clone());
+        if self.refuse_rewrite("Resolve", rev.is_immutable, &rev.id, window, cx) {
+            return;
+        }
+        self.run_mutation(
+            format!("Resolve {}", path.repo_path),
+            Box::new(ResolveFile {
+                id: rev.id,
+                path,
+                resolution,
+            }),
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the revision where the shown conflict began, to resolve it there.
+    pub(super) fn go_to_conflict_origin(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.center.file().and_then(|focus| focus.origin.clone()) else {
+            return;
+        };
+        self.show_focus_rev(origin, cx);
+    }
+
+    /// Whether revisions on the shown one are in the log: a resolution there
+    /// rebases them, as jj does.
+    fn focus_has_children(&self, focus: &FileFocus) -> bool {
+        let commit = &focus.rev.id.commit.hex;
+        self.log.rows.iter().any(|row| {
+            row.revision
+                .parent_ids
+                .iter()
+                .any(|parent| &parent.hex == commit)
+        })
+    }
+
     // ----- drawing ------------------------------------------------------------------------------
 
     pub(super) fn render_focus(&self, focus: &FileFocus, cx: &mut Context<Self>) -> AnyElement {
@@ -512,11 +722,17 @@ impl RepoView {
             && matches!(focus.diff_load, Load::Ready(()))
             && !focus.rev.is_immutable)
             .then(|| self.render_line_actions(cx));
+        let resolve_tools = if focus.tab == FocusTab::Resolve {
+            self.render_resolve_tools(focus, cx)
+        } else {
+            Vec::new()
+        };
         let theme = cx.theme();
         let tab_ix = match focus.tab {
             FocusTab::Diff => 0,
             FocusTab::File => 1,
             FocusTab::Blame => 2,
+            FocusTab::Resolve => 3,
         };
         // two rows, as GitKraken's: the file and the way back, then the
         // view's controls; the close button never gives way
@@ -624,14 +840,17 @@ impl RepoView {
                         let tab = match ix {
                             1 => FocusTab::File,
                             2 => FocusTab::Blame,
+                            3 => FocusTab::Resolve,
                             _ => FocusTab::Diff,
                         };
                         view.set_focus_tab(tab, cx)
                     }))
                     .child("Diff")
                     .child("File")
-                    .child("Blame"),
+                    .child("Blame")
+                    .when(focus.conflicted, |tabs| tabs.child("Resolve")),
             )
+            .children(resolve_tools)
             .when(focus.tab == FocusTab::Diff, |this| {
                 this.child(
                     Button::new("focus-previous")
@@ -689,6 +908,10 @@ impl RepoView {
                 Some(Load::Ready(())) => self.render_blame(focus, cx),
                 other => load_note(other.as_ref(), cx),
             },
+            FocusTab::Resolve => match &focus.resolve_load {
+                Some(Load::Ready(())) => self.render_resolve(focus, cx),
+                other => load_note(other.as_ref(), cx),
+            },
         };
 
         v_flex()
@@ -732,6 +955,132 @@ impl RepoView {
                         )
                     })
                     .child(div().flex_1().min_w_0().h_full().child(content)),
+            )
+            .into_any_element()
+    }
+
+    /// The Resolve tab's header controls: the conflicts chosen, a side's
+    /// whole file, and Save.
+    fn render_resolve_tools(&self, focus: &FileFocus, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some((chosen, total)) = self.focus_resolve_progress(cx) else {
+            return Vec::new();
+        };
+        let state = focus.resolve.read(cx);
+        let Some(first) = state
+            .files()
+            .first()
+            .and_then(|file| file.conflicts().first())
+        else {
+            return Vec::new();
+        };
+        let labels: [(SharedString, SharedString); 2] = [
+            (
+                side_name(first.current_label(), "the first side"),
+                first.current_label().clone(),
+            ),
+            (
+                side_name(first.incoming_label(), "the second side"),
+                first.incoming_label().clone(),
+            ),
+        ];
+        let editable = !focus.rev.is_immutable && self.busy.is_empty();
+        let theme = cx.theme();
+        let mut tools = vec![
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{chosen} of {total} chosen"))
+                .into_any_element(),
+        ];
+        for (side, (name, label)) in labels.into_iter().enumerate() {
+            tools.push(
+                Button::new(("resolve-side", side))
+                    .ghost()
+                    .xsmall()
+                    .label(format!("Take {name}"))
+                    .tooltip(format!(
+                        "Resolve the file with this side's whole file: {label}"
+                    ))
+                    .disabled(!editable)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.take_focus_side(side, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let unwritable = focus.resolve_unwritable.clone();
+        tools.push(
+            Button::new("resolve-save")
+                .small()
+                .primary()
+                .label("Save resolution")
+                .tooltip(match &unwritable {
+                    Some(reason) => reason.clone(),
+                    None if chosen < total => "Choose a side for every conflict first".into(),
+                    None => "Write the file into this revision (jj resolve)".into(),
+                })
+                .disabled(!editable || chosen < total || unwritable.is_some())
+                .on_click(cx.listener(|view, _, window, cx| view.save_focus_resolution(window, cx)))
+                .into_any_element(),
+        );
+        tools
+    }
+
+    /// The Resolve tab: what resolving here does, then the conflicts.
+    fn render_resolve(&self, focus: &FileFocus, cx: &mut Context<Self>) -> AnyElement {
+        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let note = |text: String| {
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(muted)
+                .border_b_1()
+                .border_color(border)
+                .child(text)
+        };
+        let kept = focus.kept.then(|| {
+            let origin = focus.origin.clone();
+            // one row, its rule under the button too
+            h_flex()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .border_b_1()
+                .border_color(border)
+                .child(div().text_xs().text_color(muted).child(
+                    "The parent has this conflict too: resolving it here leaves the parent's.",
+                ))
+                .children(origin.map(|origin| {
+                    Button::new("resolve-origin")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("Go to {}", origin.id.change.prefix))
+                        .tooltip("Resolve it where it began, and the revisions on it follow")
+                        .on_click(cx.listener(|view, _, _, cx| view.go_to_conflict_origin(cx)))
+                }))
+        });
+        // only a side's whole file is taken: why
+        let unwritable = focus
+            .resolve_unwritable
+            .as_ref()
+            .map(|reason| note(reason.to_string()));
+        let rebased = (!focus.rev.is_immutable && self.focus_has_children(focus)).then(|| {
+            note("Saving rebases the revisions on this one onto the resolution.".to_owned())
+        });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .children(kept)
+            .children(unwritable)
+            .children(rebased)
+            .child(
+                div().flex_1().min_h_0().child(
+                    split_diff::styled_diff(&focus.resolve, cx)
+                        .line_number(true)
+                        .header_visible(false)
+                        .size_full(),
+                ),
             )
             .into_any_element()
     }
@@ -1100,10 +1449,132 @@ impl RepoView {
 }
 
 impl FileFocus {
+    #[cfg(test)]
+    pub(super) fn kept_conflict(&self) -> bool {
+        self.kept
+    }
+
+    #[cfg(test)]
+    pub(super) fn unwritable(&self) -> Option<String> {
+        self.resolve_unwritable.as_ref().map(ToString::to_string)
+    }
+
+    #[cfg(test)]
+    pub(super) fn resolve_note(&self) -> Option<String> {
+        match &self.resolve_load {
+            Some(Load::Note(note)) => Some(note.to_string()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn origin_change(&self) -> Option<String> {
+        self.origin
+            .as_ref()
+            .map(|origin| origin.id.change.hex.clone())
+    }
+
     /// What a load was asked for: a result for another revision or file is dropped.
     fn key(&self) -> (String, String) {
         (self.rev.id.commit.hex.clone(), self.path.repo_path.clone())
     }
+}
+
+/// `text` (with jj's git-style markers) as conflicts to choose from, when
+/// every one is two-sided: jj writes the base of each (`|||||||`), and a
+/// conflict of more sides comes in jj's own markers, which only an editor
+/// resolves.
+fn two_sided_conflicts(path: String, text: &str) -> Option<DiffFile> {
+    let file = DiffFile::parse_conflicts(path, text).ok()?;
+    let conflicts = file.conflicts();
+    (!conflicts.is_empty()
+        && conflicts
+            .iter()
+            .all(|conflict| conflict.base_lines().is_some()))
+    .then_some(file)
+}
+
+/// `text` (as `two_sided_conflicts` read it) with each of `conflicts`
+/// replaced by the part `chosen` for it, as jj reads a resolved file back. A
+/// conflict whose end marker ends the file with no line ending had one added
+/// to each of its parts by jj (a side has no newline at its end): each part
+/// kept gives it back, so the side is its own bytes. The line ending is jj's
+/// for the file, which it writes after the opening marker too.
+fn resolved_text(
+    text: &str,
+    conflicts: &[DiffConflict],
+    chosen: &[DiffConflictResolution],
+) -> Option<String> {
+    if conflicts.len() != chosen.len() {
+        return None;
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // one-based lines, the end exclusive, as `DiffConflict` gives them
+    let span = |range: std::ops::Range<usize>| {
+        lines
+            .get(range.start.checked_sub(1)?..range.end.checked_sub(1)?)
+            .map(|lines| lines.concat())
+    };
+    let mut resolved = String::with_capacity(text.len());
+    let mut next = 1;
+    for (conflict, resolution) in conflicts.iter().zip(chosen) {
+        let region = conflict.lines();
+        resolved.push_str(&span(next..region.start)?);
+        let opening = lines.get(region.start.checked_sub(1)?)?;
+        let closing = lines.get(region.end.checked_sub(2)?)?;
+        let eol = if opening.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let added_eol = !closing.ends_with('\n');
+        let parts = match resolution {
+            DiffConflictResolution::Current => vec![conflict.current_lines()],
+            DiffConflictResolution::Incoming => vec![conflict.incoming_lines()],
+            DiffConflictResolution::Both => {
+                vec![conflict.current_lines(), conflict.incoming_lines()]
+            }
+            _ => return None,
+        };
+        let last = parts.len() - 1;
+        for (ix, part) in parts.into_iter().enumerate() {
+            let part = span(part)?;
+            let part = if added_eol {
+                part.strip_suffix(eol).unwrap_or(&part)
+            } else {
+                &part
+            };
+            resolved.push_str(part);
+            // a part followed by another ends its last line, though its side
+            // has no newline at its end: the lines stay apart
+            if ix < last && !part.is_empty() && !part.ends_with('\n') {
+                resolved.push_str(eol);
+            }
+        }
+        next = region.end;
+    }
+    resolved.push_str(&span(next..lines.len() + 1)?);
+    Some(resolved)
+}
+
+/// Where a conflict that `commit` keeps from its parent began, from the
+/// file's history (newest first): the last revision before it that changed
+/// the file, when it is in conflict there. A merge that makes a conflict
+/// changes no file of its own, so the revision before it is not taken.
+fn conflict_origin(history: Vec<RevHeader>, commit: &str) -> Option<RevHeader> {
+    history
+        .into_iter()
+        .find(|header| header.id.commit.hex != commit)
+        .filter(|header| header.has_conflict)
+}
+
+/// A side's name for a button: the change id jj puts first in its marker
+/// label, else which side it is.
+fn side_name(label: &str, fallback: &'static str) -> SharedString {
+    label
+        .split_whitespace()
+        .next()
+        .map_or_else(|| fallback.into(), |id| id.to_owned().into())
 }
 
 /// Puts `focus.path`'s diff from `detail` into the view.
@@ -1127,6 +1598,12 @@ fn show_diff_of(focus: &mut FileFocus, detail: &Detail, cx: &mut Context<RepoVie
         .cloned();
     // the lines selected were another revision's or file's
     focus.selection = None;
+    focus.conflicted = file.is_some_and(|file| file.has_conflict);
+    focus.kept = file.is_some_and(|file| !file.is_change());
+    // resolved (or another revision picked): nothing left to resolve
+    if focus.tab == FocusTab::Resolve && !focus.conflicted {
+        focus.tab = FocusTab::Diff;
+    }
     match (file, patch) {
         (Some(file), Some(patch)) => {
             focus.hunks = file.hunks.clone();
@@ -1211,4 +1688,143 @@ fn load_note(load: Option<&Load>, cx: &App) -> AnyElement {
         .text_color(color)
         .child(text)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{conflict_origin, resolved_text, side_name, two_sided_conflicts};
+    use gg_lib::messages::RevHeader;
+    use gpui_kit::component::diff::DiffConflictResolution::{self, Both, Current, Incoming};
+
+    fn header(commit: &str, has_conflict: bool) -> RevHeader {
+        serde_json::from_value(serde_json::json!({
+            "id": {
+                "change": {"type": "ChangeId", "hex": commit, "prefix": commit, "rest": "", "offset": null, "is_divergent": false},
+                "commit": {"type": "CommitId", "hex": commit, "prefix": commit, "rest": ""}
+            },
+            "description": {"lines": [commit]},
+            "author": {"name": "Van", "email": "van@example.com", "timestamp": "2026-11-12T01:00:00+09:00"},
+            "committed_at": "2026-11-12T01:00:00+09:00",
+            "has_conflict": has_conflict,
+            "is_working_copy": false,
+            "working_copy_of": null,
+            "is_immutable": false,
+            "refs": [],
+            "parent_ids": []
+        }))
+        .expect("a header")
+    }
+
+    #[test]
+    fn a_kept_conflict_began_in_the_last_revision_that_changed_the_file() {
+        let origin = |history: Vec<RevHeader>| {
+            conflict_origin(history, "self").map(|header| header.id.commit.hex)
+        };
+        // the revision itself changes the file: the one before is not taken
+        // unless in conflict
+        assert_eq!(
+            origin(vec![header("self", true), header("made", true)]),
+            Some("made".to_owned())
+        );
+        assert_eq!(origin(vec![header("made", true)]), Some("made".to_owned()));
+        // the last one before has no conflict (a merge made it): none, not
+        // an older one in conflict
+        assert_eq!(
+            origin(vec![header("clean", false), header("older", true)]),
+            None
+        );
+        assert_eq!(origin(Vec::new()), None);
+    }
+
+    /// jj's git-style markers for a two-sided conflict: the base between.
+    const TWO_SIDED: &str = "a\n<<<<<<< xyz 1234 (rebase destination)\none\n||||||| base\nx\n=======\ntwo\n>>>>>>> qrs 5678 (rebased revision)\nb\n";
+
+    /// A conflict of three sides comes in jj's own markers, which only an
+    /// editor resolves.
+    const THREE_SIDED: &str = "<<<<<<< conflict 1 of 1\n%%%%%%% diff from base to side #1\n-x\n+one\n+++++++ side #2\ntwo\n%%%%%%% diff from base to side #3\n-x\n+three\n>>>>>>> conflict 1 of 1 ends\n";
+
+    #[test]
+    fn only_two_sided_conflicts_are_chosen_from() {
+        let file = two_sided_conflicts("f.txt".into(), TWO_SIDED).expect("two-sided");
+        let conflicts = file.conflicts();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(
+            conflicts[0].current_label().as_ref(),
+            "xyz 1234 (rebase destination)"
+        );
+        assert_eq!(
+            conflicts[0].incoming_label().as_ref(),
+            "qrs 5678 (rebased revision)"
+        );
+        assert!(two_sided_conflicts("f.txt".into(), THREE_SIDED).is_none());
+        // git's two-way markers, no base: not jj's
+        let no_base = "<<<<<<< a\none\n=======\ntwo\n>>>>>>> b\n";
+        assert!(two_sided_conflicts("f.txt".into(), no_base).is_none());
+        assert!(two_sided_conflicts("f.txt".into(), "no conflict\n").is_none());
+    }
+
+    /// `text` resolved with `chosen`, read as the Resolve tab reads it.
+    fn resolve(text: &str, chosen: &[DiffConflictResolution]) -> Option<String> {
+        let file = two_sided_conflicts("f.txt".into(), text).expect("two-sided");
+        resolved_text(text, file.conflicts(), chosen)
+    }
+
+    #[test]
+    fn the_parts_chosen_replace_each_conflict() {
+        assert_eq!(
+            resolve(TWO_SIDED, &[Current]).as_deref(),
+            Some("a\none\nb\n")
+        );
+        assert_eq!(
+            resolve(TWO_SIDED, &[Incoming]).as_deref(),
+            Some("a\ntwo\nb\n")
+        );
+        assert_eq!(
+            resolve(TWO_SIDED, &[Both]).as_deref(),
+            Some("a\none\ntwo\nb\n")
+        );
+        // every conflict is chosen
+        assert_eq!(resolve(TWO_SIDED, &[]), None);
+    }
+
+    /// jj's markers when a side ("bb") has no newline at its end: one added
+    /// to every part, none after the end marker.
+    const NO_ENDING_EOL: &str = "<<<<<<< xyz 1234 (rebase destination)\ncc\n\n||||||| base\naa\n\n=======\nbb\n>>>>>>> qrs 5678 (rebased revision) (no terminating newline)";
+
+    #[test]
+    fn a_side_with_no_newline_at_its_end_is_its_own_bytes() {
+        assert_eq!(resolve(NO_ENDING_EOL, &[Current]).as_deref(), Some("cc\n"));
+        assert_eq!(resolve(NO_ENDING_EOL, &[Incoming]).as_deref(), Some("bb"));
+        assert_eq!(resolve(NO_ENDING_EOL, &[Both]).as_deref(), Some("cc\nbb"));
+        // the first part with no newline at its end: the second on a line
+        // of its own
+        let first_has_none = "<<<<<<< xyz (no terminating newline)\ncc\n||||||| base\naa\n\n=======\nbb\n\n>>>>>>> qrs";
+        assert_eq!(
+            resolve(first_has_none, &[Both]).as_deref(),
+            Some("cc\nbb\n")
+        );
+        assert_eq!(resolve(first_has_none, &[Current]).as_deref(), Some("cc"));
+    }
+
+    /// jj's own round trip of a side ending in a CR (its
+    /// `test_materialize_conflict_trailing_cr`): only the line ending jj
+    /// added goes, in the file's line ending (CRLF here).
+    #[test]
+    fn only_the_line_ending_jj_added_goes() {
+        let lf = "<<<<<<< l (no terminating newline)\nleft\r\n||||||| base (no terminating newline)\nbase\n=======\nright\n>>>>>>> r (no terminating newline)";
+        assert_eq!(resolve(lf, &[Current]).as_deref(), Some("left\r"));
+        assert_eq!(resolve(lf, &[Incoming]).as_deref(), Some("right"));
+        let crlf = "<<<<<<< l (no terminating newline)\r\nleft\r\nmore\r\r\n||||||| base\r\nbase\r\n\r\n=======\r\nright\r\n\r\n>>>>>>> r";
+        assert_eq!(resolve(crlf, &[Current]).as_deref(), Some("left\r\nmore\r"));
+        assert_eq!(resolve(crlf, &[Incoming]).as_deref(), Some("right\r\n"));
+    }
+
+    #[test]
+    fn a_side_is_named_by_its_change_id() {
+        assert_eq!(
+            side_name("xyz 1234 (rebase destination)", "first").as_ref(),
+            "xyz"
+        );
+        assert_eq!(side_name("", "the first side").as_ref(), "the first side");
+    }
 }

@@ -106,6 +106,10 @@ pub struct FileContent {
     pub binary: bool,
     /// The revision has no file at this path.
     pub missing: bool,
+    /// For a conflicted file, why its conflicts cannot be resolved as text
+    /// (`FileResolution::Text`): a side deletes the file, or is binary or
+    /// not UTF-8. A side's whole file can still be taken.
+    pub unwritable: Option<String>,
 }
 
 /// A file's lines grouped by the revision that last changed them (blame).

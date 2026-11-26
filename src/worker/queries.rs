@@ -12,8 +12,8 @@ use jj_lib::{
     backend::{CommitId, MergedTreeValueExt as _},
     conflict_labels::ConflictLabels,
     conflicts::{
-        self, ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedFileValue,
-        MaterializedTreeValue,
+        self, ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedFileConflictValue,
+        MaterializedFileValue, MaterializedTreeValue,
     },
     diff::{
         CompareBytesExactly, CompareBytesIgnoreAllWhitespace, CompareBytesIgnoreWhitespaceAmount,
@@ -1024,12 +1024,20 @@ pub async fn query_file(
             text: String::new(),
             binary: false,
             missing: true,
+            unwritable: None,
         });
     }
     let value =
         conflicts::materialize_tree_value(ws.repo().store(), repo_path, value, tree.labels())
             .await?;
+    let unwritable = match &value {
+        MaterializedTreeValue::FileConflict(file) => conflict_text_refusal(file),
+        MaterializedTreeValue::OtherConflict { .. } => Some(NOT_A_FILE),
+        _ => None,
+    };
     let (bytes, binary) = read_whole(repo_path, value).await?;
+    // a side with a NUL byte: binary, as an unconflicted file is
+    let binary = binary || unwritable == Some(BINARY_SIDE);
     Ok(FileContent {
         text: if binary {
             String::new()
@@ -1038,7 +1046,42 @@ pub async fn query_file(
         },
         binary,
         missing: false,
+        unwritable: unwritable.map(str::to_owned),
     })
+}
+
+const BINARY_SIDE: &str = "A side is binary: resolve it in a merge tool.";
+
+/// A conflict with a side that is not a regular file (a symlink, a folder, a
+/// submodule): jj's merge tools resolve only files.
+pub(crate) const NOT_A_FILE: &str = "A side is not a regular file: resolve it in the working copy.";
+
+/// Why a file conflict's resolution cannot be written as text, as the
+/// Resolve tab writes it: a side that is binary or not UTF-8 (the text read
+/// is lossy, and writing it back would change the bytes outside the
+/// conflicts too), or a side that deletes the file (text would leave an
+/// empty file where the side has none). A side's whole file is still taken.
+/// Binary comes first: `query_file` reads the file as binary on it.
+pub(crate) fn conflict_text_refusal(file: &MaterializedFileConflictValue) -> Option<&'static str> {
+    // the same heuristic git uses, over each side
+    if file
+        .contents
+        .iter()
+        .any(|side| side[..8000.min(side.len())].contains(&b'\0'))
+    {
+        return Some(BINARY_SIDE);
+    }
+    if file.ids.adds().any(Option::is_none) {
+        return Some("A side deletes the file: take a side, or use a merge tool.");
+    }
+    if file
+        .contents
+        .iter()
+        .any(|side| std::str::from_utf8(side).is_err())
+    {
+        return Some("A side is not UTF-8 text: take a side, or use a merge tool.");
+    }
+    None
 }
 
 /// The revision that last changed each line of `path` as it is in `id`, the

@@ -144,6 +144,9 @@ impl RepoView {
             },
             MutationResult::PreconditionError { message } => {
                 window.push_notification(Notification::warning(message).title(label.clone()), cx);
+                // the mutation's transaction may have snapshotted the working
+                // copy before it refused: what is shown is read again
+                self.reload_after_ops = true;
             }
             MutationResult::InternalError { message } => {
                 window.push_notification(
