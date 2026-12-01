@@ -121,7 +121,8 @@ pub struct DisplaySettings {
     pub github: bool,
     /// Seconds between pull request refreshes; 0 refreshes only when asked.
     pub pull_refresh_secs: u64,
-    /// Revisions newest first across branches instead of grouped by branch.
+    /// Revisions newest first across branches instead of grouped by branch
+    /// (the default, as GitKraken's graph).
     pub log_by_date: bool,
     /// The revision list's column widths, as last dragged.
     pub columns: ColumnWidths,
@@ -167,7 +168,7 @@ impl Default for DisplaySettings {
             diff: DiffLayout::Unified,
             github: true,
             pull_refresh_secs: 60,
-            log_by_date: false,
+            log_by_date: true,
             columns: ColumnWidths::default(),
             split_ratio: DEFAULT_SPLIT_RATIO,
             source_folders: Vec::new(),

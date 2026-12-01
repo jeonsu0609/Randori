@@ -28,9 +28,9 @@ you move, split and recombine freely. That is how jj treats history.
 
 | Region | What it shows |
 | --- | --- |
-| Tabs | One tab per jj workspace, like Fork or GitKraken. `+` (or `⌘O`) opens more; the open tabs come back on the next launch |
+| Tabs | One tab per jj workspace, like Fork or GitKraken. `+` opens another workspace (`⌘O`) or clones one (below); the open tabs come back on the next launch |
 | Toolbar | Laid out as GitKraken's. At the left, the **workspace** and **bookmark** switchers (like GitKraken's repository and branch pickers) and a **conflicts** count; in the middle, **Undo**, **Redo**, **Fetch**, **Push**, **Bookmark**, **New** and **Terminal**, each icon over its name (jj has no stash: work in progress is a change already, so **New** stands where GitKraken has Stash and Pop); at the right, **Refresh** and **Search** (find a commit, below). In a narrow window a long bookmark name ends in an ellipsis rather than running under the commands; its tooltip has it whole |
-| Rail | Revisions, Open, the command palette (`⌘P`, as in GitKraken) and Settings (below) |
+| Rail | Revisions, Open (or clone), the command palette (`⌘P`, as in GitKraken) and Settings (below) |
 | Side panel | As GitKraken's: a **filter** (`⌘⌥F`) over every section, then **Local**, **Remote** (by remote), **Workspaces** (jj's worktrees), **Pull requests** of the workspace's GitHub remote (below) and **Tags**, each folding under a header with its count. It lists every bookmark and tag of the repository, not only those the log has loaded, folded into folders at the `/` of their names (`release/2.0.0` under **release**; remote bookmarks under their remote), and a ✓ marks the bookmark you are on, whose folders open by themselves. Hover one for its full name and a **⋮** with its commands (the same as a right-click): check out, push, rebase, move, rename, track, copy its name, commit or change id, delete. Click one to select its revision (one the log does not show widens the revset to take it in), double-click to switch to it (`jj new` on it), drop it on a revision to move it there, or, when that is not after it, to rebase its branch there (below) |
 | Revisions | Branch / tag, graph, description and author columns, GitKraken style (the change id column is off until you turn it on): drag a header's edge to resize a column (double-click it for the default width); the widths are remembered and the graph fits its lanes until you size it. The ⚙ at the header's right end shows or hides the optional columns and resets the widths; the funnel beside it filters by author, dimming the other revisions as GitKraken's does. Listed **By date**, a hairline and a small label on it ("3 hours ago", "2 weeks ago", "a month ago") mark where each age group starts, instead of a time on every row; in jj's order the ages would jump back and forth, so there are none. The inspector has the exact date. The working copy has none: its time is when it was last snapshotted, "just now" whenever the log is read. Narrow, the author column shows avatars only. Each branch keeps one colour from its tip down, and its rows are tinted in it. A revision is its author's round avatar (GitHub picture or initials); a dimmer ring marks immutable revisions, small dots are merges and the hollow ring is the working copy (`@`), whose row is GitKraken's WIP row: a field for the next commit's summary (the commit box in the inspector has the same; Enter goes on to its description, ⌘↩ commits), then what it changes, a pencil for files modified, + added, − deleted, ⚠ conflicted (hover for the words). Local bookmarks that are not pushed carry an upload mark. Right-click for revision commands; drag a revision onto another to rebase it there. An immutable revision (trunk, tags, `immutable_heads()`) is not dragged, and its menu offers no rebase or abandon: what is dragged or right-clicked is what moves |
 | Changes | Diff of the selected file, unified or split, with line numbers and word-level highlights. The header shows the file's path cut at its start, so its name stays in view. Long lines wrap in both layouts, so a line reads to its end without scrolling. Split puts the parent's version on the left; drag the boundary between them to resize the sides, double-click it to even them. The palette and the View menu do the same from the keyboard; used on a unified diff, they switch it (and the layout diffs open in) to split. Double-click a file (or `⇧⌘D`) for its full view |
@@ -39,6 +39,15 @@ you move, split and recombine freely. That is how jj treats history.
 | Compare | `⌘`-click a second revision to compare it with the selected one, as in GitKraken: both rows stay marked, and the inspector lists what differs between the two trees, compared from the revision lower in the log to the upper one (`jj diff --from --to`: the two need not be related, and the lower one's own change is not counted, the upper one's is), with each file's diff below. It is for looking: the revision commands still act on the selected revision, and the commands on a file and Describe wait until `Esc` ends the comparison, as they act on the selected revision's file. `Esc`, a click on a revision or `⌘`-click on either again ends it. While choosing a revision (Rebase onto…, Move to…), `⌘`-click chooses, as a click does |
 | Layout | Drag the edge of the side panel or the inspector to size it: the revisions in the middle give and take the room, and the drag stops at their least width rather than moving the panel on the other side. The two keep their widths as the window is resized; made too narrow for them, it narrows the inspector, then the side panel, to their least |
 | Status bar | Worker state, the running jj operation and its progress, the latest operation (what the toolbar's **Undo** undoes), the working copy and the number of loaded revisions |
+
+**Clone a repository** (the `+` of the tabs, the rail's folder, the File menu
+or the command palette) clones a remote into a new folder, as `jj git clone`:
+origin added, every bookmark and tag fetched, the default branch checked out,
+colocated with Git unless you turn it off. The folder is the URL's last part,
+in the folder of the active workspace (else your home folder) until you change
+either. Git's own credentials are used (a credential helper, an SSH key in the
+agent): Randori asks for none while cloning, so a clone that needs a password
+typed fails and says why. A failed clone removes what it made.
 
 The **workspace** switcher lists the open tabs, then recently opened
 workspaces (`gg.ui.recent-workspaces`, the list GG keeps; off with
@@ -77,8 +86,8 @@ sits under the first commit in GitKraken.
 **Mine** is jj's own log (`revsets.log`): your changes that are not in trunk
 yet, and trunk. Changes on other people's branches are immutable to jj and stay
 out of it. **All branches** shows every visible commit (`all()`), every branch
-and tag like GitKraken's graph. The last scope you pick is remembered, and a
-revset you type selects neither.
+and tag like GitKraken's graph. A new tab opens with All branches, then the
+last scope you pick is remembered, and a revset you type selects neither.
 
 The revset field over the revisions (the funnel, `/` or `⌘L`) chooses which
 revisions the log shows; it is not a search. A revset jj cannot use leaves the
@@ -199,6 +208,9 @@ elsewhere.
 | `⌘K` | Clear the screen and the scrollback |
 | `Esc`, `Ctrl` keys | Go to the shell, not to Randori |
 
+Right-click the terminal for **Copy** (when text is selected), **Paste** and
+**Clear**.
+
 Powerline prompt arrows are drawn by the terminal itself, so they need no
 patched font; other prompt symbols use an installed Nerd Font when there is
 one.
@@ -218,7 +230,7 @@ write that fails says so instead of pretending the setting changed.
 | | Mark tabs with changes | session | A dot on a tab whose working copy changes files |
 | | Source folders | session | The workspace picker lists the jj repositories in these folders, two levels down (not inside hidden, `target` or `node_modules` folders) |
 | | Fetch automatically | session | `jj git fetch` for every open tab every 5, 15, 30 or 60 minutes; a fetch that fails (no network, a password) is skipped quietly |
-| Revisions | Order | session | Topological (one branch at a time, as `jj log`) or by date (newest first across branches); the revisions' header switches it too |
+| Revisions | Order | session | By date (newest first across branches; at first) or topological (one branch at a time, as `jj log`); the revisions' header switches it too |
 | | Columns | session | Show or hide Branch / Tag, Change id (off at first) and Author, as the ⚙ over the list does; the graph and the description always show |
 | | Mark bookmarks that are not pushed | `gg.ui.mark-unpushed-bookmarks` | Upload mark on local bookmarks that moved since their push, or that no remote tracks |
 | Diff | Diffs open as | session | Unified or split; the diff header's switch changes it too, in the changes panel and the full file view alike. The split's divider position is saved too |
