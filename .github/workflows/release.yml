@@ -2,10 +2,11 @@ name: Release
 
 # A release is made when asked for (see AGENTS.md, "Releases"): a tag
 # `randori-v<version>` on main builds Randori for macOS, Windows and Linux and
-# drafts a GitHub release with the three. The prefix keeps Randori's tags apart
+# drafts a GitHub release with the three, then deletes the run's artifacts
+# (the release has the packages). The prefix keeps Randori's tags apart
 # from GG's (`v0.46.0` and before), which this repository keeps. Run by hand,
 # it builds any branch's packages as artifacts, to try a release before it is
-# made, and drafts nothing.
+# made, drafts nothing and keeps them.
 on:
   push:
     tags: ["randori-v*"]
@@ -92,6 +93,10 @@ jobs:
     if: github.ref_type == 'tag'
     needs: [version, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # to delete the run's artifacts
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -107,3 +112,17 @@ jobs:
           gh release create "$GITHUB_REF_NAME" packages/* \
             --draft --verify-tag --generate-notes \
             --title "Randori ${{ needs.version.outputs.version }}"
+
+      # the release has the packages now: the artifacts would keep them twice
+      # (90 days). Only once it is drafted, so a failed draft can be run
+      # again from them.
+      - name: Delete the run's artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[].id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            done

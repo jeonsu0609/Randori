@@ -85,7 +85,9 @@ needs a Developer ID and notarization. The Windows executable is unsigned
 (SmartScreen warns), and a release build opens no console window. The Linux
 one needs GPUI's libraries (Vulkan, X11 or Wayland). Run by hand
 (`workflow_dispatch`), the workflow builds any branch's packages as artifacts
-and drafts nothing.
+and drafts nothing. From a tag, the draft job deletes the run's artifacts once
+the draft has the packages (its `actions: write`), so they are not kept twice;
+a failed draft keeps them, to be run again.
 
 ## Architecture
 
