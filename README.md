@@ -338,7 +338,7 @@ unchanged.
 
 ## Running
 
-Randori needs Rust 1.99.1, pinned in `rust-toolchain.toml` (jj-lib 0.47 and
+Randori needs Rust 1.100.1, pinned in `rust-toolchain.toml` (jj-lib 0.47 and
 GPUI both require a recent compiler; rustup installs it on first build), and
 git 2.42 or newer for jj's git operations. If an older git comes first on
 `PATH`, point jj at a newer one; Randori reads the same setting:
@@ -493,7 +493,7 @@ src/messages     request and response types shared with the UI
   `src/messages`, `src/config`, `src/askpass.rs`). GG's Tauri app, web mode and
   Svelte frontend are not part of Randori; GG's documentation is kept in
   [`doc/gg/`](doc/gg/).
-- gpui-kit is the crates.io release (0.10.0). The three changes Randori once
+- gpui-kit is the crates.io release (0.12.0). The three changes Randori once
   built from its fork (a ratio for the two sides of a split diff, the file
   header kept in view when a diff switches modes, and `keep_text_selection`
   for buttons that act on a text selection) are in gpui-kit since 0.10.0.

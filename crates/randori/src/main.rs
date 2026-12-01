@@ -169,6 +169,7 @@ fn main() -> Result<()> {
             let window_size = args.size.unwrap_or((1440., 900.));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
+                    None,
                     size(px(window_size.0), px(window_size.1)),
                     cx,
                 )),
