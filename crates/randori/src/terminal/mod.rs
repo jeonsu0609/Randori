@@ -33,6 +33,7 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
     App, AppContext as _, BorderStyle, Bounds, ClipboardItem, Context, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Font, FontStyle, FontWeight, Hsla,
@@ -516,6 +517,18 @@ impl TerminalView {
         }
     }
 
+    /// Whether text is selected, for the context menu's Copy.
+    fn has_selection(&self) -> bool {
+        self.shell.as_ref().is_some_and(|shell| {
+            shell
+                .term
+                .lock()
+                .selection
+                .as_ref()
+                .is_some_and(|selection| !selection.is_empty())
+        })
+    }
+
     fn copy(&mut self, _: &actions::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .shell
@@ -903,6 +916,22 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .context_menu({
+                let view = cx.entity().downgrade();
+                let focus = self.focus.clone();
+                move |menu, _, cx| {
+                    // looked at as the menu opens
+                    let (selected, exited) = view.upgrade().map_or((false, true), |view| {
+                        let view = view.read(cx);
+                        (view.has_selection(), view.has_exited())
+                    });
+                    menu.action_context(focus.clone())
+                        .menu_with_disabled("Copy", Box::new(actions::Copy), !selected)
+                        .menu_with_disabled("Paste", Box::new(actions::Paste), exited)
+                        .separator()
+                        .menu("Clear", Box::new(actions::Clear))
+                }
+            })
     }
 }
 

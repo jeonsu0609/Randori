@@ -202,6 +202,22 @@ impl Worker {
         self.call(|tx| SessionEvent::InitWorkspace { tx, wd, colocated })?
     }
 
+    /// Clones `source_url` into `wd` (new or empty) as a jj repository, its
+    /// default branch checked out. Git's progress comes as `gg://progress`.
+    pub fn clone_workspace(
+        &self,
+        source_url: String,
+        wd: PathBuf,
+        colocated: bool,
+    ) -> Result<PathBuf> {
+        self.call(|tx| SessionEvent::CloneWorkspace {
+            tx,
+            source_url,
+            wd,
+            colocated,
+        })?
+    }
+
     /// Loads headers, parents and the combined diff for a revision set.
     pub fn query_revisions(&self, set: RevSet) -> Result<RevsResult> {
         self.call(|tx| SessionEvent::QueryRevisions { tx, set })?

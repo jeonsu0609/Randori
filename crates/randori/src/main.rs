@@ -9,6 +9,7 @@
 
 mod app_view;
 mod assets;
+mod clone_dialog;
 mod diff_apps;
 mod github;
 mod graph;
@@ -321,6 +322,7 @@ fn install_app_menu(cx: &mut gpui_kit::App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("Open Workspace…", app::OpenRepository),
+            MenuItem::action("Clone Repository…", app::CloneRepository),
             MenuItem::separator(),
             MenuItem::action("Close Tab", app::CloseTab),
         ]),

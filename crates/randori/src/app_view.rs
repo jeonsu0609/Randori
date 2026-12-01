@@ -17,6 +17,7 @@ use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
     h_flex,
     kbd::Kbd,
+    menu::DropdownMenu as _,
     notification::Notification,
     tab::{Tab, TabBar},
     v_flex,
@@ -41,6 +42,7 @@ pub mod actions {
         randori,
         [
             OpenRepository,
+            CloneRepository,
             CloseTab,
             NextTab,
             PreviousTab,
@@ -100,19 +102,36 @@ struct RepoTab {
 }
 
 /// Tabs restored on the next launch.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 struct Session {
     tabs: Vec<PathBuf>,
     active: usize,
     /// Appearance chosen in Settings; absent means the dark default.
     #[serde(default)]
     theme: ThemeChoice,
-    /// "All branches" was the last scope picked; new tabs open with it.
-    #[serde(default)]
+    /// "All branches" was the last scope picked; new tabs open with it. On
+    /// by default: the whole graph, as GitKraken opens.
+    #[serde(default = "all_branches_by_default")]
     all_branches: bool,
     /// Diff layout and GitHub; the `gg.*` settings live in jj's config.
     #[serde(default)]
     settings: DisplaySettings,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            theme: ThemeChoice::default(),
+            all_branches: all_branches_by_default(),
+            settings: DisplaySettings::default(),
+        }
+    }
+}
+
+fn all_branches_by_default() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq)]
@@ -316,7 +335,7 @@ impl RandoriApp {
 
     /// Opens a workspace in a new tab, or selects its tab if it is already open.
     /// Returns the tab index.
-    fn open_tab(
+    pub(crate) fn open_tab(
         &mut self,
         path: PathBuf,
         revset: Option<String>,
@@ -702,6 +721,11 @@ impl RandoriApp {
                 IconName::FolderOpen,
                 Box::new(actions::OpenRepository) as Box<dyn Action>,
             ),
+            (
+                "Clone a repository",
+                IconName::CloudDownload,
+                Box::new(actions::CloneRepository) as Box<dyn Action>,
+            ),
             ("Close tab", IconName::X, Box::new(actions::CloseTab)),
             (
                 "Next tab",
@@ -817,6 +841,8 @@ impl RandoriApp {
         let any = action.as_any();
         if any.is::<actions::OpenRepository>() {
             self.prompt_open(window, cx);
+        } else if any.is::<actions::CloneRepository>() {
+            self.prompt_clone(window, cx);
         } else if any.is::<actions::CloseTab>() {
             self.request_close_tab(self.active, window, cx);
         } else if any.is::<actions::NextTab>() {
@@ -955,6 +981,18 @@ impl RandoriApp {
         .detach();
     }
 
+    /// The Clone dialog, offering the folder that holds the active workspace
+    /// (repositories are mostly kept side by side), else the home folder.
+    fn prompt_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| tab.path.parent().map(Path::to_path_buf))
+            .or_else(std::env::home_dir)
+            .unwrap_or_default();
+        crate::clone_dialog::open(parent, cx.entity().downgrade(), window, cx);
+    }
+
     /// Tells the tabs which workspaces are open, for their workspace picker.
     fn publish_tabs(&self, cx: &mut gpui_kit::App) {
         cx.set_global(OpenTabs(
@@ -1074,8 +1112,8 @@ impl RandoriApp {
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .tooltip("Open a workspace")
-                        .on_click(cx.listener(|app, _, window, cx| app.prompt_open(window, cx))),
+                        .tooltip("Open or clone a workspace")
+                        .dropdown_menu(open_menu),
                 ),
             )
             .child(div().flex_1())
@@ -1106,8 +1144,8 @@ impl RandoriApp {
                 Button::new("rail-open")
                     .ghost()
                     .icon(IconName::FolderOpen)
-                    .tooltip("Open a workspace")
-                    .on_click(cx.listener(|app, _, window, cx| app.prompt_open(window, cx))),
+                    .tooltip("Open or clone a workspace")
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, open_menu),
             )
             .child(
                 Button::new("rail-palette")
@@ -1142,10 +1180,21 @@ impl RandoriApp {
                     .child("Each workspace opens in its own tab and is restored next time."),
             )
             .child(
-                Button::new("empty-open")
-                    .primary()
-                    .label("Open…")
-                    .on_click(cx.listener(|app, _, window, cx| app.prompt_open(window, cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("empty-open").primary().label("Open…").on_click(
+                            cx.listener(|app, _, window, cx| app.prompt_open(window, cx)),
+                        ),
+                    )
+                    .child(
+                        Button::new("empty-clone")
+                            .outline()
+                            .label("Clone…")
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.prompt_clone(window, cx)),
+                            ),
+                    ),
             )
     }
 }
@@ -1166,6 +1215,11 @@ impl Render for RandoriApp {
             .on_action(cx.listener(|app, _: &actions::OpenRepository, window, cx| {
                 app.prompt_open(window, cx)
             }))
+            .on_action(
+                cx.listener(|app, _: &actions::CloneRepository, window, cx| {
+                    app.prompt_clone(window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|app, _: &actions::Quit, window, cx| app.request_quit(window, cx)),
             )
@@ -1303,6 +1357,17 @@ fn store_session(session: &Session) -> Result<()> {
     }
     std::fs::write(&path, serde_json::to_vec_pretty(session)?)?;
     Ok(())
+}
+
+/// The menu of the + and the rail's folder: open a workspace on disk, or
+/// clone one.
+fn open_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    _: &mut Window,
+    _: &mut Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu {
+    menu.menu("Open a workspace…", Box::new(actions::OpenRepository))
+        .menu("Clone a repository…", Box::new(actions::CloneRepository))
 }
 
 #[cfg(test)]
