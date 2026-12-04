@@ -95,8 +95,9 @@ jobs:
   linux:
     if: ${{ !github.event.pull_request.draft }}
     # GPUI on Linux draws through Vulkan on X11 or Wayland; this keeps Randori
-    # building there, as for Windows.
-    runs-on: ubuntu-latest
+    # building there, as for Windows. 22.04, the image release.yml builds the
+    # Linux package on, for its older glibc.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
