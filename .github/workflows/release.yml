@@ -42,7 +42,10 @@ jobs:
             package: macos-arm64.dmg
           - os: windows-latest
             package: windows-x64.zip
-          - os: ubuntu-latest
+          # not ubuntu-latest: a binary needs the glibc it was built against
+          # or newer, and 26.04 (2.43) would leave out most distributions;
+          # 22.04 builds against 2.35
+          - os: ubuntu-22.04
             package: linux-x64.tar.gz
     runs-on: ${{ matrix.os }}
     env:
