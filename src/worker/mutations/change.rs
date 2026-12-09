@@ -101,6 +101,7 @@ impl Mutation for MoveChanges {
                 // commit touched both - rewrite with remaining changes
                 tx.repo_mut()
                     .rewrite_commit(commit)
+                    .await
                     .set_tree(commit_remainder)
                     .write()
                     .await?;
@@ -161,6 +162,7 @@ impl Mutation for MoveChanges {
         let description = combine_messages(&source_refs, &to, abandon_all);
         tx.repo_mut()
             .rewrite_commit(&to)
+            .await
             .set_tree(new_to_tree)
             .set_description(description)
             .write()
@@ -230,6 +232,7 @@ impl Mutation for CopyChanges {
                 any_changed = true;
                 tx.repo_mut()
                     .rewrite_commit(commit)
+                    .await
                     .set_tree(new_tree)
                     .write()
                     .await?;
@@ -365,6 +368,7 @@ impl Mutation for MoveHunk {
             // Child→Parent: apply hunk to ancestor, then handle source
             tx.repo_mut()
                 .rewrite_commit(&to)
+                .await
                 .set_tree(new_to_tree)
                 .set_description(description)
                 .write()
@@ -375,6 +379,7 @@ impl Mutation for MoveHunk {
             } else {
                 tx.repo_mut()
                     .rewrite_commit(&from)
+                    .await
                     .set_tree(remainder_tree)
                     .write()
                     .await?;
@@ -389,6 +394,7 @@ impl Mutation for MoveHunk {
             } else {
                 tx.repo_mut()
                     .rewrite_commit(&from)
+                    .await
                     .set_tree(remainder_tree)
                     .write()
                     .await?;
@@ -443,6 +449,7 @@ impl Mutation for MoveHunk {
             // Apply hunk to destination
             tx.repo_mut()
                 .rewrite_commit(&to)
+                .await
                 .set_tree(new_to_tree)
                 .set_description(description)
                 .write()
@@ -613,6 +620,7 @@ impl Mutation for CopyHunk {
         // rewrite destination
         tx.repo_mut()
             .rewrite_commit(&to)
+            .await
             .set_tree(new_to_tree)
             .write()
             .await?;
@@ -1956,6 +1964,7 @@ mod tests {
         let new_tree = builder.write_tree().await?;
         tx.repo_mut()
             .rewrite_commit(&commit)
+            .await
             .set_tree(new_tree)
             .write()
             .await?;
