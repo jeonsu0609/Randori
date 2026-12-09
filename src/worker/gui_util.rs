@@ -51,8 +51,10 @@ use jj_lib::{
     transaction::Transaction,
     ui_path::RepoPathUiConverter,
     view::View,
-    working_copy::{CheckoutStats, SnapshotOptions, WorkingCopyFreshness},
-    workspace::{DefaultWorkspaceLoaderFactory, Workspace, WorkspaceLoaderFactory},
+    working_copy::{CheckoutStats, SnapshotOptions},
+    workspace::{
+        DefaultWorkspaceLoaderFactory, WorkingCopyFreshness, Workspace, WorkspaceLoaderFactory,
+    },
 };
 use pollster::FutureExt as _;
 use thiserror::Error;
@@ -472,7 +474,9 @@ impl WorkspaceSession<'_> {
         repo: &'op dyn Repo,
         revset_expr: Arc<UserRevsetExpression>,
     ) -> Result<Box<dyn Revset + 'op>, RevsetError> {
-        let resolved_expression = revset_expr.resolve_user_expression(repo, &self.resolver())?;
+        let resolved_expression = revset_expr
+            .resolve_user_expression(repo, &self.resolver())
+            .block_on()?;
         let revset = resolved_expression.evaluate()?;
         Ok(revset)
     }
@@ -730,6 +734,7 @@ impl WorkspaceSession<'_> {
         self.operation
             .prefix_context
             .populate(self.repo())
+            .block_on()
             .expect("prefix context disambiguate_within()")
     }
 
@@ -891,6 +896,7 @@ impl WorkspaceSession<'_> {
         let prefix_len = self
             .prefix_index()
             .shortest_commit_prefix_len(self.operation.repo.as_ref(), id)
+            .block_on()
             .unwrap_or(id.hex().len());
 
         let hex = id.hex();
@@ -1265,6 +1271,7 @@ impl WorkspaceSession<'_> {
             let mut_repo = tx.repo_mut();
             let commit = mut_repo
                 .rewrite_commit(&wc_commit)
+                .await
                 .set_tree(new_tree_id)
                 .write()
                 .await?;
@@ -1402,9 +1409,9 @@ impl WorkspaceData {
         let now = if let Some(timestamp) = self.workspace_settings.commit_timestamp() {
             jiff::Timestamp::from_millisecond(timestamp.timestamp.0)
                 .unwrap()
-                .to_zoned(jiff::tz::TimeZone::system())
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
         } else {
-            jiff::Zoned::now()
+            jiff::ZonedDateTime::now()
         };
         RevsetParseContext {
             aliases_map: &self.aliases_map,
@@ -1765,6 +1772,7 @@ impl WorkspaceSession<'_> {
         let new_commit = tx
             .repo_mut()
             .rewrite_commit(&wc_commit)
+            .await
             .set_tree(new_tree)
             .write()
             .await?;

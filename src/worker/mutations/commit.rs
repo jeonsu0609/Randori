@@ -72,6 +72,7 @@ impl Mutation for CommitChanges {
         let mut committed = tx
             .repo_mut()
             .rewrite_commit(&commit)
+            .await
             .set_description(super::jj_description(&self.description));
         if let Some(tree) = committed_tree {
             committed = committed.set_tree(tree);

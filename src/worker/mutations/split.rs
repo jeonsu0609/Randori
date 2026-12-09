@@ -71,6 +71,7 @@ impl Mutation for SplitRevision {
         let first = tx
             .repo_mut()
             .rewrite_commit(&commit)
+            .await
             .set_tree(selected)
             .set_description(super::jj_description(&self.description))
             .write()
@@ -80,6 +81,7 @@ impl Mutation for SplitRevision {
         let second = tx
             .repo_mut()
             .rewrite_commit(&commit)
+            .await
             .clear_rewrite_source()
             .generate_new_change_id()
             .set_parents(vec![first.id().clone()])
