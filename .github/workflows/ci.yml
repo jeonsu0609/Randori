@@ -113,7 +113,10 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
+      # keyed by image: objects built against a newer glibc would not link
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-22.04
 
       - name: Build
         run: cargo build -p randori
