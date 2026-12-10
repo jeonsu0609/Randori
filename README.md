@@ -402,7 +402,9 @@ stays fast because the debug profile is unchanged.
 Released builds for macOS (Apple silicon), Windows and Linux are on the
 [Releases](https://github.com/jeonsu0609/Randori/releases) page, signed ad hoc
 (macOS) or not at all (Windows): open the app with Open in its context menu
-the first time.
+the first time. On Linux, unpack it anywhere and start `randori` once: it adds
+itself to the app menu (a desktop entry and icons in `~/.local/share`, written
+again if the binary moves), where it can be pinned.
 
 From then on Randori updates itself: every hour it checks the Releases page,
 installs a new version where it is (after checking the download against the

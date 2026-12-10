@@ -57,6 +57,11 @@ gpui = { package = "gpui-pre", version = "0.3", features = ["test-support"] }
 # `randori --screenshot out.png` renders the first screen offscreen (README images, visual checks).
 screenshot = ["dep:gpui-pre", "dep:gpui-pre-macos", "dep:image"]
 
+# The X11 window icon (`linux_desktop::window_icon`): the PNG decoder gpui
+# already builds.
+[target."cfg(target_os = \"linux\")".dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 # The macOS window implements the offscreen render only with its own test-support.
 [target."cfg(target_os = \"macos\")".dependencies]
 gpui-pre-macos = { version = "0.3", features = ["test-support"], optional = true }
