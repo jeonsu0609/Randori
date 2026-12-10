@@ -229,7 +229,7 @@ write that fails says so instead of pretending the setting changed.
 | General | Theme | session | Light, dark or follow the system |
 | | Mark tabs with changes | session | A dot on a tab whose working copy changes files |
 | | Source folders | session | The workspace picker lists the jj repositories in these folders, two levels down (not inside hidden, `target` or `node_modules` folders) |
-| | Fetch automatically | session | `jj git fetch` for every open tab every 5, 15, 30 or 60 minutes; a fetch that fails (no network, a password) is skipped quietly |
+| | Fetch automatically | session | `jj git fetch` for every open tab every 5, 15 (at first), 30 or 60 minutes; a fetch that fails (no network, a password) is skipped quietly |
 | Revisions | Order | session | By date (newest first across branches; at first) or topological (one branch at a time, as `jj log`); the revisions' header switches it too |
 | | Columns | session | Show or hide Branch / Tag, Change id (off at first) and Author, as the ⚙ over the list does; the graph and the description always show |
 | | Mark bookmarks that are not pushed | `gg.ui.mark-unpushed-bookmarks` | Upload mark on local bookmarks that moved since their push, or that no remote tracks |
