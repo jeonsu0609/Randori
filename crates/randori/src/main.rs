@@ -20,6 +20,7 @@ mod harness_mark;
 #[cfg(test)]
 mod headless_tests;
 mod issue_links;
+mod linux_desktop;
 mod repo_view;
 mod settings;
 mod settings_window;
@@ -176,7 +177,9 @@ fn main() -> Result<()> {
                     cx,
                 )),
                 window_min_size: Some(size(px(960.), px(600.))),
-                app_id: Some("io.github.jeonsu0609.randori".into()),
+                app_id: Some(linux_desktop::APP_ID.into()),
+                #[cfg(target_os = "linux")]
+                icon: linux_desktop::window_icon(),
                 ..TitleBar::window_options()
             };
             let workspaces = args.workspaces.clone();
@@ -194,6 +197,8 @@ fn main() -> Result<()> {
             install_app_menu(cx);
             // after the window: it reads the settings the app loaded
             if persist {
+                #[cfg(target_os = "linux")]
+                linux_desktop::register();
                 auto_update::init(cx);
                 app.update(cx, |app, cx| app.watch_updater(cx));
             }

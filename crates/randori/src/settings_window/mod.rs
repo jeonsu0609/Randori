@@ -151,7 +151,9 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        app_id: Some("io.github.jeonsu0609.randori".into()),
+        app_id: Some(crate::linux_desktop::APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: crate::linux_desktop::window_icon(),
         ..Default::default()
     };
     match gpui_kit::open_window(options, cx, |window, cx| {
