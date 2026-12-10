@@ -160,6 +160,8 @@ pub struct DisplaySettings {
     /// Lines of a description the inspector shows before it scrolls, as
     /// last dragged (`DEFAULT_MESSAGE_LINES`).
     pub message_lines: u32,
+    /// Download and install new releases (`auto_update`).
+    pub auto_update: bool,
 }
 
 impl Default for DisplaySettings {
@@ -188,6 +190,7 @@ impl Default for DisplaySettings {
             file_tree: false,
             all_files: false,
             message_lines: DEFAULT_MESSAGE_LINES,
+            auto_update: true,
         }
     }
 }
@@ -360,5 +363,6 @@ mod tests {
         assert_eq!(old.change_marks, ChangeMarks::Signs);
         assert_eq!(old.subject_limits, (50, 72));
         assert!(old.code_font.is_none() && old.external_terminal.is_none());
+        assert!(old.auto_update);
     }
 }

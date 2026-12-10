@@ -55,6 +55,8 @@ pub mod actions {
             Hide,
             HideOthers,
             ShowAll,
+            CheckForUpdates,
+            RestartToUpdate,
         ]
     );
 }
@@ -172,6 +174,8 @@ pub struct RandoriApp {
     display: DisplaySettings,
     _settings: Subscription,
     _fonts: Subscription,
+    /// Redraws the title bar as an update downloads and installs.
+    _updater: Option<Subscription>,
 }
 
 impl RandoriApp {
@@ -279,6 +283,7 @@ impl RandoriApp {
             display: session.settings.clone(),
             _settings,
             _fonts,
+            _updater: None,
         };
         app.apply_theme(window, cx);
         crate::repo_view::scan_source_folders(cx);
@@ -872,31 +877,129 @@ impl RandoriApp {
 
     /// Quits, after confirming when descriptions would be lost.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_exit(false, window, cx);
+    }
+
+    /// Quits, or restarts into an installed update (`restart`), after
+    /// confirming when descriptions would be lost.
+    fn request_exit(&mut self, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let exit = move |cx: &mut gpui_kit::App| {
+            if restart {
+                cx.restart();
+            } else {
+                cx.quit();
+            }
+        };
         let unsaved = self.unsaved_descriptions(cx);
         if unsaved == 0 {
             self.save_session();
-            cx.quit();
+            exit(cx);
             return;
         }
         let app = cx.entity().downgrade();
+        let action = if restart { "Restart" } else { "Quit" };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let app = app.clone();
             alert
-                .title("Quit Randori?")
+                .title(format!("{action} Randori?"))
                 .description(format!(
                     "{unsaved} unsaved description{} will be lost.",
                     if unsaved == 1 { "" } else { "s" }
                 ))
                 .confirm()
-                .ok_text("Quit")
+                .ok_text(action)
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     // the tabs and a settings write still waiting
                     let _ = app.update(cx, |app, _| app.save_session());
-                    cx.quit();
+                    exit(cx);
                     true
                 })
         });
+    }
+
+    /// Redraws the title bar as the updater's status changes. Called once
+    /// the updater exists (after this window).
+    pub fn watch_updater(&mut self, cx: &mut Context<Self>) {
+        if let Some(updater) = crate::auto_update::updater(cx) {
+            self._updater = Some(cx.observe(&updater, |_, _, cx| cx.notify()));
+        }
+    }
+
+    /// "Check for Updates": checks now and says what it found.
+    fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::auto_update::Outcome;
+        let Some(updater) = crate::auto_update::updater(cx) else {
+            window.push_notification(
+                Notification::info("This build of Randori does not update itself.")
+                    .title("Updates"),
+                cx,
+            );
+            return;
+        };
+        let check = updater.update(cx, |updater, cx| updater.check(cx));
+        cx.spawn_in(window, async move |_, cx| {
+            let result = check.await;
+            cx.update(|window, cx| {
+                let notification = match result {
+                    Ok(Outcome::UpToDate) => Notification::info(format!(
+                        "Randori {} is the latest version.",
+                        env!("CARGO_PKG_VERSION")
+                    )),
+                    Ok(Outcome::Checking) => Notification::info("Already checking for updates."),
+                    Ok(Outcome::Updating(version)) => Notification::info(format!(
+                        "Randori {version} is being installed; it runs after a restart."
+                    )),
+                    Ok(Outcome::Available(version)) => Notification::info(format!(
+                        "Randori {version} is out, but this copy cannot be replaced: \
+                         download it from the title bar."
+                    )),
+                    Ok(Outcome::Disabled(explanation)) => Notification::info(explanation),
+                    Err(err) => Notification::error(format!("{err:#}")),
+                };
+                window.push_notification(notification.title("Updates"), cx);
+            })
+        })
+        .detach();
+    }
+
+    /// The updater's progress at the title bar's end: what is downloading,
+    /// then the button that restarts into it.
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        use crate::auto_update::Status;
+        let updater = crate::auto_update::updater(cx)?;
+        let theme = cx.theme();
+        let progress = |text: String| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::ArrowDownToLine).xsmall())
+                .child(text)
+                .into_any_element()
+        };
+        Some(match updater.read(cx).status() {
+            Status::Downloading { version } => progress(format!("Downloading {version}…")),
+            Status::Installing { version } => progress(format!("Installing {version}…")),
+            Status::Updated { version } => Button::new("restart-to-update")
+                .primary()
+                .xsmall()
+                .label("Restart to Update")
+                .tooltip(format!("Randori {version} is installed"))
+                .on_click(cx.listener(|app, _, window, cx| app.request_exit(true, window, cx)))
+                .into_any_element(),
+            Status::Available { version, url } => {
+                let url = url.clone();
+                Button::new("download-update")
+                    .outline()
+                    .xsmall()
+                    .label(format!("Download {version}"))
+                    .tooltip("This copy cannot be replaced; opens the release")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .into_any_element()
+            }
+            Status::Idle | Status::Checking | Status::Errored => return None,
+        })
     }
 
     fn request_close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1117,6 +1220,7 @@ impl RandoriApp {
                 ),
             )
             .child(div().flex_1())
+            .children(self.render_update(cx))
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1245,6 +1349,16 @@ impl Render for RandoriApp {
             }))
             .on_action(
                 cx.listener(|app, _: &actions::PreviousTab, window, cx| app.cycle(-1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|app, _: &actions::CheckForUpdates, window, cx| {
+                    app.check_for_updates(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|app, _: &actions::RestartToUpdate, window, cx| {
+                    app.request_exit(true, window, cx)
+                }),
             )
             .child(TitleBar::new().child(self.render_tabs(cx)))
             .child(
