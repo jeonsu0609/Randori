@@ -174,7 +174,7 @@ impl Default for DisplaySettings {
             columns: ColumnWidths::default(),
             split_ratio: DEFAULT_SPLIT_RATIO,
             source_folders: Vec::new(),
-            auto_fetch_mins: 0,
+            auto_fetch_mins: 15,
             mark_changed_tabs: true,
             visible_columns: ColumnVisibility::default(),
             code_font: None,
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(old.split_ratio, DEFAULT_SPLIT_RATIO);
         assert_eq!(old.message_lines, DEFAULT_MESSAGE_LINES);
         // what the Settings window added reads as its defaults
-        assert_eq!(old.auto_fetch_mins, 0);
+        assert_eq!(old.auto_fetch_mins, 15);
         assert!(old.mark_changed_tabs && old.syntax_highlight);
         assert_eq!(old.visible_columns, ColumnVisibility::default());
         assert_eq!(old.change_marks, ChangeMarks::Signs);
