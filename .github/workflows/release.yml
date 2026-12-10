@@ -49,6 +49,8 @@ jobs:
             package: linux-x64.tar.gz
     runs-on: ${{ matrix.os }}
     env:
+      # the app updates itself to these names (`auto_update::PACKAGE_SUFFIX`):
+      # renaming one stops updates to it
       PACKAGE: Randori-${{ needs.version.outputs.version }}-${{ matrix.package }}
     steps:
       - uses: actions/checkout@v4

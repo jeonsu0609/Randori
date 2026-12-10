@@ -106,6 +106,22 @@ pub(super) fn general_page(cx: &App) -> SettingPage {
                 ),
             )
         })
+        .group(
+            SettingGroup::new().title("Updates").item(
+                SettingItem::new(
+                    "Update automatically",
+                    SettingField::switch(
+                        |cx| display(cx).auto_update,
+                        |value, cx| settings::update_display(cx, |d| d.auto_update = value),
+                    )
+                    .default_value(true),
+                )
+                .description(
+                    "Checks GitHub for a new release every hour and installs it; it runs \
+                     after a restart. Randori menu → Check for Updates checks now.",
+                ),
+            ),
+        )
 }
 
 /// The source folders chosen, one a row with a button that takes it out.

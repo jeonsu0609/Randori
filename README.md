@@ -404,6 +404,13 @@ Released builds for macOS (Apple silicon), Windows and Linux are on the
 (macOS) or not at all (Windows): open the app with Open in its context menu
 the first time.
 
+From then on Randori updates itself: every hour it checks the Releases page,
+installs a new version where it is (after checking the download against the
+SHA-256 GitHub publishes) and offers **Restart to Update** in the title bar.
+Settings → General → Updates turns this off; Randori → Check for Updates checks
+now. Where Randori may not write its own folder, the title bar links to the
+release instead.
+
 Opening a folder that is not a jj repository offers **Create a jj repository
 here** (colocated with git when the folder already is one) and **Try again**
 (`⌘R`).

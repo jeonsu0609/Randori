@@ -9,6 +9,7 @@
 
 mod app_view;
 mod assets;
+mod auto_update;
 mod clone_dialog;
 mod diff_apps;
 mod github;
@@ -191,6 +192,11 @@ fn main() -> Result<()> {
             .expect("failed to open the main window");
             cx.activate(true);
             install_app_menu(cx);
+            // after the window: it reads the settings the app loaded
+            if persist {
+                auto_update::init(cx);
+                app.update(cx, |app, cx| app.watch_updater(cx));
+            }
             cx.set_global(settings_window::MainApp {
                 app: app.downgrade(),
                 display: app.read(cx).on_display(),
@@ -311,6 +317,7 @@ fn install_app_menu(cx: &mut gpui_kit::App) {
     cx.set_menus([
         Menu::new("Randori").items([
             MenuItem::action("Settings…", app::OpenSettings),
+            MenuItem::action("Check for Updates…", app::CheckForUpdates),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

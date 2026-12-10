@@ -8179,8 +8179,10 @@ dependencies = [
  "pollster 1.0.1",
  "randori-core",
  "regex",
+ "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
