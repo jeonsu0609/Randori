@@ -17,6 +17,7 @@
 use std::rc::Rc;
 
 use gpui_kit::App;
+use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::theme::{Theme, ThemeSet};
 
 const THEMES: &str = include_str!("theme.json");
@@ -26,7 +27,17 @@ const THEMES: &str = include_str!("theme.json");
 pub fn install(cx: &mut App) {
     let set: ThemeSet = serde_json::from_str(THEMES).expect("theme.json is a theme set");
     let theme = Theme::global_mut(cx);
-    for config in set.themes {
+    for mut config in set.themes {
+        // A mode change keeps the syntax colours it had when the theme
+        // names none: gpui-kit's light ones, unreadable on the dark theme.
+        if config.highlight.is_none() {
+            let default = if config.mode.is_dark() {
+                HighlightTheme::default_dark()
+            } else {
+                HighlightTheme::default_light()
+            };
+            config.highlight = Some(default.style.clone());
+        }
         let config = Rc::new(config);
         if config.mode.is_dark() {
             theme.dark_theme = config;
@@ -39,6 +50,19 @@ pub fn install(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::THEMES;
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+
+    #[gpui::test]
+    fn each_mode_brings_its_own_syntax_colours(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::install(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                assert_eq!(Theme::global(cx).highlight_theme.appearance, mode);
+            }
+        });
+    }
 
     #[test]
     fn every_colour_is_a_known_key_with_a_hex_value() {
