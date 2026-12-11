@@ -107,6 +107,11 @@ fn old_exe(exe: &Path) -> PathBuf {
 }
 
 fn run(command: &mut Command) -> Result<()> {
+    output(command).map(drop)
+}
+
+/// What `command` prints, once it succeeded.
+fn output(command: &mut Command) -> Result<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -123,22 +128,13 @@ fn run(command: &mut Command) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn install_macos(dmg: &Path, work: &Path, bundle: &Path) -> Result<()> {
     let mount_root = work.join("mount");
     std::fs::create_dir_all(&mount_root)?;
-    run(Command::new("/usr/bin/hdiutil")
-        .args([
-            "attach",
-            "-nobrowse",
-            "-readonly",
-            "-noautoopen",
-            "-mountroot",
-        ])
-        .arg(&mount_root)
-        .arg(dmg))?;
+    let device = attach(dmg, &mount_root)?;
     // the volume is named after the release ("Randori 0.2.6"): the one
     // folder under the mount root
     let volume = std::fs::read_dir(&mount_root)?
@@ -163,14 +159,97 @@ fn install_macos(dmg: &Path, work: &Path, bundle: &Path) -> Result<()> {
             .arg(to))
     })();
     // detached even when the copy failed, so the work folder can go
-    let detached = run(Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-force"])
-        .arg(&volume));
+    let detached = detach(&device);
     copied?;
     if let Err(err) = detached {
         log::warn!("could not detach the update's disk image: {err:#}");
     }
     Ok(())
+}
+
+/// Attaches `dmg` under `mount_root`, returning its whole disk
+/// ("/dev/disk9"). A busy system fails an attach as "resource temporarily
+/// unavailable", at times with the image attached but not mounted: what such
+/// an attempt left is detached, and it is tried again a few times.
+fn attach(dmg: &Path, mount_root: &Path) -> Result<String> {
+    const ATTEMPTS: u32 = 4;
+    let mut attempt = 1;
+    loop {
+        let attached = output(
+            Command::new("/usr/bin/hdiutil")
+                .args([
+                    "attach",
+                    "-nobrowse",
+                    "-readonly",
+                    "-noautoopen",
+                    "-mountroot",
+                ])
+                .arg(mount_root)
+                .arg(dmg),
+        );
+        match attached {
+            // the first device it lists
+            Ok(attached) => {
+                return attached
+                    .split_whitespace()
+                    .find(|word| word.starts_with("/dev/"))
+                    .map(str::to_owned)
+                    .context("hdiutil attached the disk image to no device");
+            }
+            Err(err) if attempt == ATTEMPTS => return Err(err),
+            Err(_) => {
+                for device in attached_devices(dmg) {
+                    let _ = detach(&device);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500 * u64::from(attempt)));
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// The whole disks `dmg` is attached at, as `hdiutil info` lists them: each
+/// image's path, then its devices, the whole disk first.
+fn attached_devices(dmg: &Path) -> Vec<String> {
+    let Ok(info) = output(Command::new("/usr/bin/hdiutil").arg("info")) else {
+        return Vec::new();
+    };
+    let dmg = dmg.to_string_lossy();
+    let mut devices = Vec::new();
+    let mut ours = false;
+    for line in info.lines() {
+        if let Some(path) = line.strip_prefix("image-path") {
+            ours = path.trim_start().trim_start_matches(':').trim() == dmg;
+        } else if ours && line.starts_with("/dev/") {
+            devices.extend(line.split_whitespace().next().map(str::to_owned));
+            ours = false;
+        }
+    }
+    devices
+}
+
+/// Detaches the disk image attached at `device`: its whole disk, not the
+/// volume, so the image is ejected and not only unmounted. Something still
+/// reading the volume (Spotlight, the copy's last files) makes a detach
+/// fail as busy for a moment, which left the image attached under load; it
+/// is asked again a few times before it is forced.
+fn detach(device: &str) -> Result<()> {
+    const ATTEMPTS: u32 = 4;
+    for attempt in 1..=ATTEMPTS {
+        let mut command = Command::new("/usr/bin/hdiutil");
+        command.arg("detach").arg(device);
+        if attempt == ATTEMPTS {
+            command.arg("-force");
+        }
+        match run(&mut command) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt == ATTEMPTS => return Err(err),
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(500 * u64::from(attempt)))
+            }
+        }
+    }
+    unreachable!("the last attempt returns")
 }
 
 /// Unpacks `archive` into `work/unpacked`, returning that folder.
@@ -304,12 +383,18 @@ mod tests {
             b"new"
         );
         assert!(!bundle.join("Contents/gone").exists());
-        // detached: nothing left mounted in the work folder
+        // detached: nothing left mounted in the work folder, and the image
+        // ejected, not only unmounted
         assert_eq!(
             std::fs::read_dir(work.path().join("mount"))
                 .unwrap()
                 .count(),
             0
+        );
+        assert_eq!(
+            attached_devices(&dmg),
+            Vec::<String>::new(),
+            "still attached"
         );
     }
 }
