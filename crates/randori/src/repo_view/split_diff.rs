@@ -200,4 +200,44 @@ mod tests {
         assert_eq!(clamp_ratio(-1.), MIN_SIDE);
         assert_eq!(clamp_ratio(f32::NAN), DEFAULT_SPLIT_RATIO);
     }
+
+    /// Every language Cargo.toml builds a grammar for colours its code: a
+    /// language left without one falls back to plain text, the diff then one
+    /// colour, as every diff was before the grammars were built in. TSX is
+    /// built but left out: gpui-component 0.12 gives it TypeScript's own
+    /// highlights only, not JavaScript's under them, so little of it colours.
+    #[test]
+    fn the_built_grammars_colour_their_languages() {
+        use gpui_kit::component::{Rope, highlighter::SyntaxHighlighter};
+        struct AnyStyle;
+        impl gpui_kit::base::input::HighlightStyleResolver for AnyStyle {
+            fn style(&self, _: &str) -> Option<gpui_kit::HighlightStyle> {
+                Some(gpui_kit::HighlightStyle::default())
+            }
+        }
+        for (language, code) in [
+            ("bash", "if [ -n \"$x\" ]; then echo hi; fi\n"),
+            ("c", "int main(void) { return 0; }\n"),
+            ("cpp", "class A { public: int x; };\n"),
+            ("css", "a { color: red; }\n"),
+            ("go", "package main\nfunc main() {}\n"),
+            ("html", "<p class=\"x\">hi</p>\n"),
+            ("java", "class A { void f() {} }\n"),
+            ("javascript", "const x = 1;\n"),
+            ("json", "{\"a\": 1}\n"),
+            ("markdown", "# Title\n\n*text*\n"),
+            ("python", "def f():\n    return 1\n"),
+            ("rust", "fn main() { let x = 1; }\n"),
+            ("toml", "[a]\nb = 1\n"),
+            ("typescript", "const x: number = 1;\n"),
+            ("yaml", "a: 1\n"),
+        ] {
+            let text = Rope::from(code);
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &text, None);
+            // plain text comes back as one span over the whole code
+            let spans = highlighter.styles(&(0..code.len()), &AnyStyle).len();
+            assert!(spans > 1, "{language} is not coloured");
+        }
+    }
 }
