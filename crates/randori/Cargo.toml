@@ -14,7 +14,28 @@ path = "src/main.rs"
 [dependencies]
 # jj worker, messages and config (the root package, taken from GG).
 randori-core = { path = "../.." }
-gpui-kit = "0.12.0"
+# The tree-sitter grammars colour the diffs (Settings → Syntax highlighting):
+# without one the diff's highlighter is a stub and every line is one colour.
+# The languages a repository most often holds, not `tree-sitter-languages`,
+# which builds every grammar gpui-kit has into each release. JSON comes with
+# `tree-sitter` itself; a file in a language left out reads as before.
+gpui-kit = { version = "0.12.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 # Same jj-lib as GG; needed to name `UserSettings`.
 jj-lib = "0.48.0"
 anyhow = "1.0.100"

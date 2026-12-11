@@ -235,7 +235,7 @@ write that fails says so instead of pretending the setting changed.
 | | Mark bookmarks that are not pushed | `gg.ui.mark-unpushed-bookmarks` | Upload mark on local bookmarks that moved since their push, or that no remote tracks |
 | Diff | Diffs open as | session | Unified or split; the diff header's switch changes it too, in the changes panel and the full file view alike. The split's divider position is saved too |
 | | Mark changed lines with | session | `+` and `−` signs, a coloured bar, or colour only |
-| | Syntax highlighting | session | On or off |
+| | Syntax highlighting | session | On or off: colours the code of diffs in Bash, C, C++, CSS, Go, HTML, Java, JavaScript, JSON, Markdown, Python, Rust, TOML, TypeScript and YAML (TSX only in part); other files read in one colour |
 | | Code font, size | session | The font of diffs, the file view and change ids, among the installed code fonts |
 | Commit message | Warn after, Limit | session | The summary field counts its characters and colours the count past 50 and 72 (or your numbers) |
 | | Issue links | session | One rule a line, a regular expression and a URL with `$0` for the match (`PROJ-\d+ https://…/browse/$0`); matches in descriptions and pull requests become links |
