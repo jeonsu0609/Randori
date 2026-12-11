@@ -1315,19 +1315,6 @@ impl RepoView {
         self.show_in_revisions(&id, window, cx);
     }
 
-    /// A click on history row `ix`, away from its ID (the tests').
-    #[cfg(test)]
-    pub(crate) fn click_history_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(header) = self
-            .center
-            .file()
-            .and_then(|focus| focus.history_header(ix))
-        else {
-            return;
-        };
-        self.show_focus_rev(header, cx);
-    }
-
     /// Runs revset `query`, as typed in the field (the tests').
     #[cfg(test)]
     pub(crate) fn type_revset(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {

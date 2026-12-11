@@ -257,7 +257,7 @@ impl RepoView {
     }
 
     /// Shows the file as it is in `rev` (a history or blame pick).
-    pub(super) fn show_focus_rev(&mut self, rev: RevHeader, cx: &mut Context<Self>) {
+    fn show_focus_rev(&mut self, rev: RevHeader, cx: &mut Context<Self>) {
         let Some(focus) = self.center.file_mut() else {
             return;
         };
@@ -272,6 +272,19 @@ impl RepoView {
         self.load_focus_diff(cx);
         self.load_focus_tab(cx);
         cx.notify();
+    }
+
+    /// A click on history row `ix`, away from its ID (the tests').
+    #[cfg(test)]
+    pub(crate) fn click_history_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(header) = self
+            .center
+            .file()
+            .and_then(|focus| focus.history_header(ix))
+        else {
+            return;
+        };
+        self.show_focus_rev(header, cx);
     }
 
     /// Closes the full view and selects `id` among the revisions (a click on
@@ -1769,6 +1782,7 @@ fn rev_link(
     div()
         .id(id)
         .flex_none()
+        .text_xs()
         .font_family(font)
         .text_color(color)
         .cursor_pointer()
