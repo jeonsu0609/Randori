@@ -44,6 +44,30 @@ pub(super) fn revision_menu(
         .menu_with_disabled("Abandon…", Box::new(AbandonRevision), immutable)
 }
 
+/// Commands for a revision in the full view's history or blame, which is not
+/// the selected one, so the items act on `id` itself rather than dispatch.
+pub(super) fn focus_rev_menu(
+    menu: PopupMenu,
+    owner: gpui_kit::WeakEntity<RepoView>,
+    id: RevId,
+) -> PopupMenu {
+    use gpui_kit::component::menu::PopupMenuItem;
+    let show = {
+        let id = id.clone();
+        PopupMenuItem::new("Show in Revisions").on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |view, cx| view.show_in_revisions(&id, window, cx));
+        })
+    };
+    let copy = |label: &'static str, text: String| {
+        PopupMenuItem::new(label)
+            .on_click(move |_, _, cx| super::ops::copy_to_clipboard(text.clone(), cx))
+    };
+    menu.item(show)
+        .separator()
+        .item(copy("Copy change ID", id.change.hex.clone()))
+        .item(copy("Copy commit ID", id.commit.hex))
+}
+
 /// Commands for a changed file in the inspector.
 /// `picked` is how many files the menu acts on, for Split; `None` in the
 /// working copy, which is split by committing what is ticked. `diff_tool`:

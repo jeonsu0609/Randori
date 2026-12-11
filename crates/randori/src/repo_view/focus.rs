@@ -257,7 +257,7 @@ impl RepoView {
     }
 
     /// Shows the file as it is in `rev` (a history or blame pick).
-    fn show_focus_rev(&mut self, rev: RevHeader, cx: &mut Context<Self>) {
+    pub(super) fn show_focus_rev(&mut self, rev: RevHeader, cx: &mut Context<Self>) {
         let Some(focus) = self.center.file_mut() else {
             return;
         };
@@ -272,6 +272,33 @@ impl RepoView {
         self.load_focus_diff(cx);
         self.load_focus_tab(cx);
         cx.notify();
+    }
+
+    /// Closes the full view and selects `id` among the revisions (a click on
+    /// a history or blame revision's ID), widening the log when it does not
+    /// have it, as a click on one of the inspector's Parents does. The history
+    /// is not read again when only another revision is rewritten, so a commit
+    /// it lists may be gone: its change's row is taken then, rather than the
+    /// log widened to the old commit.
+    pub(super) fn show_in_revisions(
+        &mut self,
+        id: &RevId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_focus(window, cx);
+        let row = self
+            .log
+            .row_of_commit
+            .get(&id.commit.hex)
+            .copied()
+            .or_else(|| {
+                self.log
+                    .rows
+                    .iter()
+                    .position(|row| row.revision.id.change.hex == id.change.hex)
+            });
+        self.select_or_reveal(id, row, window, cx);
     }
 
     /// After a reload: follow the shown revision to its rewritten commit (a
@@ -1274,19 +1301,27 @@ impl RepoView {
                                                         )),
                                                 ),
                                         )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_color(theme.primary)
-                                                .child(row.change_prefix.clone()),
-                                        ),
+                                        .child(rev_link(
+                                            ("history-rev", ix),
+                                            row.change_prefix.clone(),
+                                            theme.primary,
+                                            theme.foreground,
+                                            owner.clone(),
+                                            header.id.clone(),
+                                            theme.mono_font_family.clone(),
+                                        )),
                                 )
-                                .on_click(move |_, _, cx| {
+                                .on_click({
+                                    let owner = owner.clone();
                                     let header = header.clone();
-                                    let _ = owner
-                                        .update(cx, |view, cx| view.show_focus_rev(header, cx));
+                                    move |_, _, cx| {
+                                        let header = header.clone();
+                                        let _ = owner
+                                            .update(cx, |view, cx| view.show_focus_rev(header, cx));
+                                    }
+                                })
+                                .context_menu(move |menu, _, _| {
+                                    focus_rev_menu(menu, owner.clone(), header.id.clone())
                                 })
                                 .into_any_element()
                         })
@@ -1364,17 +1399,19 @@ impl RepoView {
                                         false,
                                         cx,
                                     ))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .font_family(theme.mono_font_family.clone())
-                                            .text_color(if block.rev.id.commit.hex == shown {
-                                                theme.foreground
-                                            } else {
-                                                theme.primary
-                                            })
-                                            .child(block.change.clone()),
-                                    )
+                                    .child(rev_link(
+                                        ("blame-id", ix),
+                                        block.change.clone(),
+                                        if block.rev.id.commit.hex == shown {
+                                            theme.foreground
+                                        } else {
+                                            theme.primary
+                                        },
+                                        theme.foreground,
+                                        owner.clone(),
+                                        block.rev.id.clone(),
+                                        theme.mono_font_family.clone(),
+                                    ))
                                     .child(
                                         div()
                                             .flex_1()
@@ -1388,14 +1425,21 @@ impl RepoView {
                                             .text_color(theme.muted_foreground)
                                             .child(block.time.clone()),
                                     )
-                                    .on_click(move |_, _, cx| {
+                                    .on_click({
+                                        let owner = owner.clone();
                                         let rev = rev.clone();
-                                        let _ = owner.update(cx, |view, cx| {
-                                            if let Some(focus) = view.center.file_mut() {
-                                                focus.tab = FocusTab::Diff;
-                                            }
-                                            view.show_focus_rev(rev, cx)
-                                        });
+                                        move |_, _, cx| {
+                                            let rev = rev.clone();
+                                            let _ = owner.update(cx, |view, cx| {
+                                                if let Some(focus) = view.center.file_mut() {
+                                                    focus.tab = FocusTab::Diff;
+                                                }
+                                                view.show_focus_rev(rev, cx)
+                                            });
+                                        }
+                                    })
+                                    .context_menu(move |menu, _, _| {
+                                        focus_rev_menu(menu, owner.clone(), rev.id.clone())
                                     })
                                     .into_any_element()
                             } else {
@@ -1465,6 +1509,26 @@ impl FileFocus {
             Some(Load::Note(note)) => Some(note.to_string()),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn history_changes(&self) -> Option<Vec<String>> {
+        matches!(self.history_load, Some(Load::Ready(()))).then(|| {
+            self.history
+                .iter()
+                .map(|(header, _)| header.id.change.hex.clone())
+                .collect()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn history_header(&self, ix: usize) -> Option<RevHeader> {
+        self.history.get(ix).map(|(header, _)| header.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn history_id(&self, ix: usize) -> Option<RevId> {
+        self.history.get(ix).map(|(header, _)| header.id.clone())
     }
 
     #[cfg(test)]
@@ -1688,6 +1752,35 @@ fn load_note(load: Option<&Load>, cx: &App) -> AnyElement {
         .text_color(color)
         .child(text)
         .into_any_element()
+}
+
+/// A history or blame revision's ID: a click shows the revision among the
+/// revisions, as a click on one of the inspector's Parents goes to it; the
+/// row around it keeps its own click, showing the file there.
+fn rev_link(
+    id: impl Into<gpui_kit::ElementId>,
+    label: SharedString,
+    color: gpui_kit::Hsla,
+    hover: gpui_kit::Hsla,
+    owner: gpui_kit::WeakEntity<RepoView>,
+    rev: RevId,
+    font: SharedString,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_none()
+        .font_family(font)
+        .text_color(color)
+        .cursor_pointer()
+        .hover(move |style| style.text_color(hover).underline())
+        .child(label)
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Show in Revisions").build(window, cx)
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let _ = owner.update(cx, |view, cx| view.show_in_revisions(&rev, window, cx));
+        })
 }
 
 #[cfg(test)]

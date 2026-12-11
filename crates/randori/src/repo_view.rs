@@ -1294,6 +1294,52 @@ impl RepoView {
             .map(|focus| focus.rev.id.commit.hex.clone())
     }
 
+    /// The full view's history as change ids, newest first, once it is
+    /// loaded (the tests').
+    #[cfg(test)]
+    pub(crate) fn history_changes(&self) -> Option<Vec<String>> {
+        self.center.file().and_then(|focus| focus.history_changes())
+    }
+
+    /// A click on history row `ix`'s ID (the tests').
+    #[cfg(test)]
+    pub(crate) fn click_history_id(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.center.file().and_then(|focus| focus.history_id(ix)) else {
+            return;
+        };
+        self.show_in_revisions(&id, window, cx);
+    }
+
+    /// A click on history row `ix`, away from its ID (the tests').
+    #[cfg(test)]
+    pub(crate) fn click_history_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(header) = self
+            .center
+            .file()
+            .and_then(|focus| focus.history_header(ix))
+        else {
+            return;
+        };
+        self.show_focus_rev(header, cx);
+    }
+
+    /// Runs revset `query`, as typed in the field (the tests').
+    #[cfg(test)]
+    pub(crate) fn type_revset(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_query(query.to_owned(), window, cx)
+    }
+
+    /// The revset the log shows (the tests').
+    #[cfg(test)]
+    pub(crate) fn revset(&self) -> Option<String> {
+        self.workspace.as_ref().map(|ws| ws.query.clone())
+    }
+
     /// The tab of the full view open, if any (the tests').
     #[cfg(test)]
     pub(crate) fn focus_tab_resolving(&self) -> Option<bool> {

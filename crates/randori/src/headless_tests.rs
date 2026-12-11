@@ -609,6 +609,112 @@ fn the_inspector_s_commit_copies_and_its_parent_goes(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.selected_row()), Some(2));
 }
 
+/// In the full view's history, a click on a revision's ID closes the view
+/// and selects that revision; one the log does not show widens the log to
+/// take it in, as a parent does.
+#[gpui::test]
+fn a_history_revision_s_id_shows_it_in_the_revisions(cx: &mut TestAppContext) {
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init(dir.path());
+    for (text, message) in [("1\n", "one"), ("2\n", "two")] {
+        std::fs::write(repo.join("f.txt"), text).unwrap();
+        jj(&repo, &["commit", "-m", message]);
+    }
+    std::fs::write(repo.join("f.txt"), "3\n").unwrap();
+    let one = change_of(&repo, "description(exact:\"one\n\")");
+    let two = change_of(&repo, "description(exact:\"two\n\")");
+    let (view, cx) = open(&repo, cx);
+    let open_history = |view: &Entity<RepoView>, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.click_changed("f.txt", false, cx));
+        view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+        cx.dispatch_action(crate::repo_view::actions::OpenFileHistory);
+        settle(view, cx);
+        view.read_with(cx, |view, _| view.history_changes())
+    };
+
+    let history = open_history(&view, cx).expect("the history is loaded");
+    assert_eq!(history[1..], [two.clone(), one.clone()]);
+    view.update_in(cx, |view, window, cx| view.click_history_id(1, window, cx));
+    settle(&view, cx);
+    assert!(!view.read_with(cx, |view, _| view.full_view_open()));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_change()),
+        Some(two)
+    );
+
+    // the log narrowed to the working copy: "one" is not in it
+    view.update_in(cx, |view, window, cx| view.type_revset("@", window, cx));
+    settle(&view, cx);
+    open_history(&view, cx).expect("the history is loaded");
+    view.update_in(cx, |view, window, cx| view.click_history_id(2, window, cx));
+    settle(&view, cx);
+    assert!(!view.read_with(cx, |view, _| view.full_view_open()));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_change()),
+        Some(one)
+    );
+    let one_commit = jj(
+        &repo,
+        &[
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "description(exact:\"one\n\")",
+            "-T",
+            "commit_id",
+        ],
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.revset()),
+        Some(format!("(@) | {one_commit}"))
+    );
+}
+
+/// The history is not read again when only a revision other than the one
+/// shown is rewritten; a click on such a revision's old ID selects its change
+/// in the log as it is, without widening the log to the old commit.
+#[gpui::test]
+fn a_rewritten_history_revision_s_id_selects_its_change(cx: &mut TestAppContext) {
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init(dir.path());
+    for (text, message) in [("1\n", "one"), ("2\n", "two")] {
+        std::fs::write(repo.join("f.txt"), text).unwrap();
+        jj(&repo, &["commit", "-m", message]);
+    }
+    std::fs::write(repo.join("f.txt"), "3\n").unwrap();
+    let two = change_of(&repo, "description(exact:\"two\n\")");
+    let (view, cx) = open(&repo, cx);
+    view.update(cx, |view, cx| view.click_changed("f.txt", false, cx));
+    view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+    cx.dispatch_action(crate::repo_view::actions::OpenFileHistory);
+    settle(&view, cx);
+    let query = view.read_with(cx, |view, _| view.revset());
+
+    // "one" shown, then "two" described anew: "one" stays, so the history
+    // keeps "two"'s old commit
+    view.update(cx, |view, cx| view.click_history_row(2, cx));
+    settle(&view, cx);
+    jj(&repo, &["describe", "-r", &two, "-m", "two again"]);
+    keys(&view, "secondary-r", cx);
+    view.update_in(cx, |view, window, cx| view.click_history_id(1, window, cx));
+    settle(&view, cx);
+    assert!(!view.read_with(cx, |view, _| view.full_view_open()));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_change()),
+        Some(two)
+    );
+    assert_eq!(view.read_with(cx, |view, _| view.revset()), query);
+}
+
 /// w1 selected, R, qa1 chosen with the keys and Enter: as `jj rebase -r w1
 /// -o qa`, w1 alone moves onto qa1 and w2 onto base.
 #[gpui::test]
