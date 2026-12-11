@@ -179,8 +179,8 @@ the view's controls, which wrap where the window is narrow:
 | --- | --- |
 | Diff | The file's diff in that revision, unified or split. Under every hunk, **Squash into parent** (**Include hunk** in the working copy) and **Discard hunk** (the parent's lines back; Undo undoes it). Drag over line numbers for **Squash into parent** and **Split off…** of those lines, as in the inspector's diff. `⌥↑` `⌥↓` move between changes |
 | File | The whole file as it is in that revision, with line numbers |
-| Blame | Each line with the revision that last changed it, the way `jj file annotate` finds it; click a revision to see its diff of the file. It is computed on a load of its own, so the tab stays usable while a long history is walked |
-| History | Every revision that changed the file among the ancestors of the one you opened, in the side panel's place; pick one to see the file as it was there |
+| Blame | Each line with the revision that last changed it, the way `jj file annotate` finds it; click a revision to see its diff of the file, or its change id to select it among the revisions; right-click it to copy its ids. It is computed on a load of its own, so the tab stays usable while a long history is walked |
+| History | Every revision that changed the file among the ancestors of the one you opened, in the side panel's place; pick one to see the file as it was there, or click its change id to close the full view and select it among the revisions (the log widens to take in one it does not show, as for a parent); right-click one to copy its ids |
 
 ![The file history](doc/randori/file-history.png)
 
