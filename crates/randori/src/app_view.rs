@@ -162,6 +162,9 @@ pub struct RandoriApp {
     /// An appearance the Settings window chose, applied on the next frame
     /// (theming needs this window).
     pending_theme: Option<ThemeChoice>,
+    /// Alive while the dialog that asks before quitting is open (it holds
+    /// the other end), so that asking again opens no second.
+    exit_dialog: std::rc::Weak<()>,
     /// A session write waiting for settings to stop changing.
     save_task: Option<gpui_kit::Task<()>>,
     /// The display this window is on, where Settings opens; kept as the
@@ -203,21 +206,15 @@ impl RandoriApp {
                 Theme::sync_system_appearance(Some(window), cx);
                 theme_changed(cx);
             }
+            // GPUI also tells of a change of who draws the title bar this way
+            cx.notify();
         });
         // The close button asks first when descriptions would be lost; closing
         // the last window quits (see `main`).
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |app, cx| {
-                if app.unsaved_descriptions(cx) == 0 {
-                    app.save_session();
-                    true
-                } else {
-                    app.request_quit(window, cx);
-                    false
-                }
-            })
-            .unwrap_or(true)
+            this.update(cx, |app, cx| app.may_close(window, cx))
+                .unwrap_or(true)
         });
         let session = if persist {
             load_session()
@@ -275,6 +272,7 @@ impl RandoriApp {
             all_branches: session.all_branches,
             focus: cx.focus_handle(),
             pending_theme: None,
+            exit_dialog: std::rc::Weak::new(),
             save_task: None,
             on_display,
             _display,
@@ -875,6 +873,18 @@ impl RandoriApp {
             .sum()
     }
 
+    /// Whether the window may close now, its session saved. When descriptions
+    /// would be lost it may not: the dialog this opens quits instead.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.unsaved_descriptions(cx) == 0 {
+            self.save_session();
+            true
+        } else {
+            self.request_quit(window, cx);
+            false
+        }
+    }
+
     /// Quits, after confirming when descriptions would be lost.
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_exit(false, window, cx);
@@ -896,10 +906,18 @@ impl RandoriApp {
             exit(cx);
             return;
         }
+        if self.exit_dialog.upgrade().is_some() {
+            return;
+        }
+        let open = Rc::new(());
+        self.exit_dialog = Rc::downgrade(&open);
         let app = cx.entity().downgrade();
         let action = if restart { "Restart" } else { "Quit" };
         window.open_alert_dialog(cx, move |alert, _, _| {
+            // dropped with the dialog, however it is closed
+            let _ = &open;
             let app = app.clone();
+            let closed = app.clone();
             alert
                 .title(format!("{action} Randori?"))
                 .description(format!(
@@ -914,6 +932,10 @@ impl RandoriApp {
                     let _ = app.update(cx, |app, _| app.save_session());
                     exit(cx);
                     true
+                })
+                // the dialog lives on while it fades out, but no longer asks
+                .on_close(move |_, _, cx| {
+                    let _ = closed.update(cx, |app, _| app.exit_dialog = std::rc::Weak::new());
                 })
         });
     }
@@ -1360,7 +1382,16 @@ impl Render for RandoriApp {
                     app.request_exit(true, window, cx)
                 }),
             )
-            .child(TitleBar::new().child(self.render_tabs(cx)))
+            .child(
+                TitleBar::new()
+                    // Linux: its close button does not ask `on_window_should_close`
+                    .on_close_window(cx.listener(|app, _, window, cx| {
+                        if app.may_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }))
+                    .child(self.render_tabs(cx)),
+            )
             .child(
                 h_flex()
                     .flex_1()

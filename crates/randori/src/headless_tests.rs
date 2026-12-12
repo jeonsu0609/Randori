@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 
+use crate::app_view::RandoriApp;
 use crate::repo_view::RepoView;
 use crate::worker::Worker;
 
@@ -2072,4 +2073,146 @@ fn a_short_description_s_box_follows_its_handle(cx: &mut TestAppContext) {
     assert_eq!(drag(&view, MessageBox::Description, &[-20.], cx), [2]);
     assert_eq!(saved(cx), 2);
     assert_eq!(shown(&view, MessageBox::Description, cx), Some(2));
+}
+
+/// The app on `repo` in a test window, its tab loaded; with `typed`, a
+/// description typed but not saved.
+fn open_app<'a>(
+    repo: &Path,
+    typed: bool,
+    cx: &'a mut TestAppContext,
+) -> (Entity<RandoriApp>, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::install(cx);
+        crate::app_view::bind_keys(cx);
+        crate::repo_view::bind_keys(cx);
+    });
+    let paths = vec![repo.to_path_buf()];
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = built.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let query = Some(crate::repo_view::ALL_BRANCHES_QUERY.to_owned());
+        let app = cx.new(|cx| RandoriApp::new(paths, query, false, None, window, cx));
+        *slot.borrow_mut() = Some(app.clone());
+        gpui_kit::base::Root::new(app, window, cx)
+    });
+    let app: Entity<RandoriApp> = built.borrow_mut().take().expect("the app is built");
+    let view = app
+        .read_with(cx, |app, _| app.active_view())
+        .expect("the repository's tab");
+    settle(&view, cx);
+    view.update_in(cx, |view, window, cx| view.focus_log(window, cx));
+    if typed {
+        // the parent's description: the commit box's message is not counted
+        keys(&view, "down d f i x", cx);
+    }
+    let unsaved = view.read_with(cx, |view, cx| view.unsaved_descriptions(cx));
+    assert_eq!(unsaved, usize::from(typed));
+    (app, cx)
+}
+
+/// Whether a dialog is open in the window, once what was asked is done.
+fn asks(cx: &mut VisualTestContext) -> bool {
+    use gpui_kit::component::WindowExt as _;
+    cx.run_until_parked();
+    cx.update(|window, cx| window.has_active_dialog(cx))
+}
+
+/// Where the app draws the window's close button (GNOME's Wayland), it asks
+/// before a description typed but not saved is lost, as the system's does,
+/// and closes the window at once when there is none.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_drawn_close_button_asks_before_a_description_is_lost(cx: &mut TestAppContext) {
+    use gpui::{Decorations, Modifiers, Tiling, point, px};
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = commit_repo(dir.path());
+    for typed in [true, false] {
+        let (_app, cx) = open_app(&repo, typed, cx);
+        // tiled, so no shadow lies between the window's edge and the bar
+        let handle = cx.update(|window, _| window.window_handle());
+        let tiling = Tiling::tiled();
+        cx.simulate_window_decorations_change(handle, Decorations::Client { tiling });
+        cx.run_until_parked();
+        let width = cx.update(|window, _| window.viewport_size().width);
+        cx.simulate_click(point(width - px(17.), px(17.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.windows().contains(&handle), typed);
+        if typed {
+            assert!(asks(cx));
+        }
+    }
+}
+
+/// Closing the window again while it asks about an unsaved description opens
+/// no second dialog; once that one is dismissed, closing asks again, even
+/// while the dismissed one still fades out.
+#[gpui::test]
+fn closing_twice_asks_once(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = commit_repo(dir.path());
+    let (_app, cx) = open_app(&repo, true, cx);
+    let fade = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    assert!(!cx.simulate_close());
+    assert!(asks(cx));
+    assert!(!cx.simulate_close());
+    cx.update(|window, cx| window.close_dialog(cx));
+    fade(cx);
+    assert!(!asks(cx), "one dialog, dismissed");
+
+    assert!(!cx.simulate_close());
+    assert!(asks(cx));
+    fade(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(!cx.simulate_close());
+    fade(cx);
+    assert!(asks(cx), "asked again while the first faded out");
+}
+
+/// Quit from the Settings window, where the main window does not see the key,
+/// asks about an unsaved description in the main window.
+#[gpui::test]
+fn quitting_from_settings_asks_in_the_main_window(cx: &mut TestAppContext) {
+    use crate::settings_window::{CodeFonts, MainApp, register_actions};
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = commit_repo(dir.path());
+    let (app, cx) = open_app(&repo, true, cx);
+    let main = cx.update(|window, cx| {
+        let main = window.window_handle();
+        cx.set_global(MainApp {
+            app: app.downgrade(),
+            window: main,
+            display: app.read(cx).on_display(),
+        });
+        cx.set_global(CodeFonts::default());
+        register_actions(cx);
+        main
+    });
+    cx.simulate_keystrokes("secondary-,");
+    cx.run_until_parked();
+    let settings = cx.windows().into_iter().find(|window| *window != main);
+    let mut settings = VisualTestContext::from_window(settings.expect("Settings"), cx);
+    assert!(!asks(cx));
+    settings.simulate_keystrokes("secondary-q");
+    assert!(asks(cx));
 }
