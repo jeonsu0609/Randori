@@ -204,6 +204,7 @@ fn main() -> Result<()> {
             }
             cx.set_global(settings_window::MainApp {
                 app: app.downgrade(),
+                window,
                 display: app.read(cx).on_display(),
             });
             // Randori has one main window; closing it ends the app instead of
@@ -218,10 +219,7 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
-            cx.on_action(|_: &app_view::actions::OpenSettings, cx| settings_window::open(cx));
-            // The window handles Quit itself (it asks about unsaved
-            // descriptions); this runs only when no window took it.
-            cx.on_action(|_: &app_view::actions::Quit, cx| cx.quit());
+            settings_window::register_actions(cx);
             cx.on_action(|_: &app_view::actions::Hide, cx| cx.hide());
             cx.on_action(|_: &app_view::actions::HideOthers, cx| cx.hide_other_apps());
             cx.on_action(|_: &app_view::actions::ShowAll, cx| cx.unhide_other_apps());

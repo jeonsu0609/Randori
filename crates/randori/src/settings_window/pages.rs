@@ -247,7 +247,7 @@ pub(super) fn revisions_page() -> SettingPage {
                         |cx| settings::get(cx).mark_unpushed,
                         |value, cx| {
                             let result = settings::set_mark_unpushed(cx, value);
-                            report(result, cx)
+                            report(result, cx);
                         },
                     ),
                 )
@@ -503,7 +503,7 @@ pub(super) fn jj_page() -> SettingPage {
                                 _ => None,
                             };
                             let result = settings::set_auto_snapshot(cx, value);
-                            report(result, cx)
+                            report(result, cx);
                         },
                     ),
                 )
@@ -678,7 +678,7 @@ pub(super) fn integration_page(cx: &App) -> SettingPage {
                             }
                             let result =
                                 settings::set_jj_string(cx, MERGE_EDITOR_KEY, tool_setting(&MERGE_TOOLS, &value));
-                            report(result, cx)
+                            report(result, cx);
                         },
                     ),
                 ))
@@ -696,7 +696,7 @@ pub(super) fn integration_page(cx: &App) -> SettingPage {
                                 DIFF_FORMATTER_KEY,
                                 tool_setting(&DIFF_TOOLS, &value),
                             );
-                            report(result, cx)
+                            report(result, cx);
                         },
                     ),
                 )),
