@@ -58,6 +58,10 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // a push already being looked at: it runs or asks once that is done
+        if self.push_check.is_some() {
+            return;
+        }
         let remotes = self
             .workspace
             .as_ref()
@@ -202,6 +206,19 @@ impl RepoView {
             [one] => format!("Rewrite {} on {}?", one.name, one.remote),
             _ => format!("Rewrite {} remote bookmarks?", rewrites.len()),
         };
+        // the other bookmarks pushed with them, forward: Cancel stops them too
+        let along: Vec<String> = pushes
+            .iter()
+            .map(|push| push.name.clone())
+            .filter(|name| !rewrites.iter().any(|rewrite| &rewrite.name == name))
+            .collect();
+        let along = (!along.is_empty()).then(|| {
+            format!(
+                "Push also pushes {}, which {} forward.",
+                along.join(", "),
+                if along.len() == 1 { "moves" } else { "move" }
+            )
+        });
         let muted = cx.theme().muted_foreground;
         let pushes = Rc::new(std::cell::RefCell::new(Some(pushes)));
         let view = cx.entity().downgrade();
@@ -214,9 +231,10 @@ impl RepoView {
                         .gap_3()
                         .text_sm()
                         .children(rewrites.iter().map(|rewrite| rewrite.render(muted)))
+                        .children(along.clone())
                         .child(div().text_xs().text_color(muted).child(
-                            "As jj git push, it is refused if the remote moved since the last \
-                             fetch. Settings → General turns this question off.",
+                            "As jj git push does, a push is refused if the remote moved since \
+                             the last fetch. Settings → General turns this question off.",
                         )),
                 )
                 .footer(
