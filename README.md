@@ -4,25 +4,57 @@
   <strong>Randori</strong>
   <br>
   A GPU-accelerated desktop client for <a href="https://github.com/jj-vcs/jj">Jujutsu</a>
+  <br><br>
+  <a href="https://github.com/jeonsu0609/Randori/releases/latest"><img src="https://img.shields.io/github/v/release/jeonsu0609/Randori?label=download&display_name=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-blue" alt="macOS, Windows, Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jeonsu0609/Randori" alt="Apache-2.0"></a>
 </p>
+
+**Randori is a GitKraken-style desktop app for [jj](https://github.com/jj-vcs/jj).**
+See your history as a graph, drag a revision onto another to rebase it, split
+or squash single lines, and undo any of it, in a native app written entirely
+in Rust on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)
+and [GPUI Kit](https://github.com/longbridge/gpui-kit), drawn on the GPU, with
+no webview.
 
 ![Randori in the dark theme](doc/randori/first-screen.png)
 
-Randori is a native desktop client for the Jujutsu version control system. It
-pairs the jj engine from [GG](https://github.com/gulbanana/gg) with a UI built
-on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) and [GPUI Kit](https://github.com/longbridge/gpui-kit),
-so the whole application is Rust, rendered on the GPU, with no webview.
+## Why Randori
 
-The name comes from jujutsu practice: *randori* is free-form sparring, where
-you move, split and recombine freely. That is how jj treats history.
+- **Drag to rebase.** Drop a revision or a bookmark on another revision to
+  rebase it there. Immutable history can't be dragged by mistake.
+- **Line-level split and squash.** Pick lines in the diff and move them out of
+  a change or into its parent.
+- **Undo, safely.** Every change goes through jj's operation log, so
+  **Undo** in the toolbar takes back a rebase, a squash or an abandon.
+- **Conflicts in the app.** Choose a side for each part of a two-sided
+  conflict; anything else opens in your merge tool.
+- **GitHub pull requests** of the workspace, next to its bookmarks.
+- **Fast and small.** Native GPUI rendering, a download of about 20 MB, and it
+  updates itself.
 
-> **Status:** early development. Randori reads and edits jj workspaces —
-> tabs, graph log, diffs, describe, new, edit, abandon, bookmarks, rebase by
-> drag and drop, file and line squashes, file and line splits, push, fetch,
-> undo and redo, a command palette, appearance settings and the GitHub pull
-> requests of the workspace.
-> A two-sided conflict is resolved in the app, a side chosen for each of its
-> parts; others open in your merge tool.
+## Install
+
+| Platform | Download | First launch |
+| --- | --- | --- |
+| macOS (Apple silicon) | [`.dmg`](https://github.com/jeonsu0609/Randori/releases/latest) | Right-click the app → **Open** (signed ad hoc, not notarized) |
+| Windows (x64) | [`.zip`](https://github.com/jeonsu0609/Randori/releases/latest) | **More info → Run anyway** in SmartScreen |
+| Linux (x64) | [`.tar.gz`](https://github.com/jeonsu0609/Randori/releases/latest) | Unpack anywhere and run `randori`; it adds itself to the app menu |
+
+No separate jj install is needed: Randori embeds jj itself. It does need
+**git 2.42 or newer** for fetch and push ([details](#running)).
+
+Then open any jj workspace with ⌘O, or a plain git repository, and Randori
+offers to make it a jj one.
+
+> **Status:** early development, used daily by its author. Bug reports and
+> feature requests are welcome in
+> [Issues](https://github.com/jeonsu0609/Randori/issues).
+
+Randori is built on the jj engine of [GG](https://github.com/gulbanana/gg)
+by Thomas Castiglione ([more below](#based-on-gg)). The name comes from
+jujutsu practice: *randori* is free-form sparring, where you move, split and
+recombine freely. That is how jj treats history.
 
 ## The window
 
