@@ -203,9 +203,7 @@ mod tests {
 
     /// Every language Cargo.toml builds a grammar for colours its code: a
     /// language left without one falls back to plain text, the diff then one
-    /// colour, as every diff was before the grammars were built in. TSX is
-    /// built but left out: gpui-component 0.12 gives it TypeScript's own
-    /// highlights only, not JavaScript's under them, so little of it colours.
+    /// colour, as every diff was before the grammars were built in.
     #[test]
     fn the_built_grammars_colour_their_languages() {
         use gpui_kit::component::{Rope, highlighter::SyntaxHighlighter};
@@ -229,6 +227,7 @@ mod tests {
             ("python", "def f():\n    return 1\n"),
             ("rust", "fn main() { let x = 1; }\n"),
             ("toml", "[a]\nb = 1\n"),
+            ("tsx", "const a = <p>hi</p>;\n"),
             ("typescript", "const x: number = 1;\n"),
             ("yaml", "a: 1\n"),
         ] {
@@ -238,6 +237,50 @@ mod tests {
             // plain text comes back as one span over the whole code
             let spans = highlighter.styles(&(0..code.len()), &AnyStyle).len();
             assert!(spans > 1, "{language} is not coloured");
+        }
+    }
+
+    /// TSX colours its code as TypeScript does and its JSX as JavaScript does
+    /// (gpui-kit 0.12 gave it only what TypeScript adds to JavaScript).
+    #[test]
+    fn tsx_colours_its_code_and_its_jsx() {
+        use std::collections::BTreeSet;
+        use std::sync::Mutex;
+
+        use gpui_kit::component::{Rope, highlighter::SyntaxHighlighter};
+
+        /// The highlight names a highlighter asks styles for.
+        #[derive(Default)]
+        struct Names(Mutex<BTreeSet<String>>);
+        impl gpui_kit::base::input::HighlightStyleResolver for Names {
+            fn style(&self, name: &str) -> Option<gpui_kit::HighlightStyle> {
+                self.0.lock().unwrap().insert(name.to_owned());
+                Some(gpui_kit::HighlightStyle::default())
+            }
+        }
+
+        let code = "// a card\nexport function Card(): string {\n  \
+                    return <div className=\"card\">{\"hi\"}</div>;\n}\n";
+        let text = Rope::from(code);
+        let mut highlighter = SyntaxHighlighter::new("tsx");
+        highlighter.update(None, &text, None);
+        let names = Names::default();
+        highlighter.styles(&(0..code.len()), &names);
+        let names = names.0.into_inner().unwrap();
+        for name in [
+            "comment",
+            "keyword",
+            "function",
+            "string",
+            "tag",
+            "attribute",
+        ] {
+            assert!(
+                names
+                    .iter()
+                    .any(|n| n == name || n.starts_with(&format!("{name}."))),
+                "no {name} in {names:?}"
+            );
         }
     }
 }

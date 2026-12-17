@@ -19,6 +19,7 @@ mod harness;
 mod harness_mark;
 #[cfg(test)]
 mod headless_tests;
+mod http;
 mod issue_links;
 mod linux_desktop;
 mod repo_view;
@@ -152,15 +153,11 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::install(cx);
-            // GitHub avatars (`img(url)`) and the pull request queries. Its
-            // read timeout needs a Tokio runtime where the body is read, which
-            // GPUI's executors are not; `repo_view::github_access::within` times
-            // GitHub's requests out instead.
-            match reqwest_client::ReqwestClient::user_agent(concat!(
-                "Randori/",
-                env!("CARGO_PKG_VERSION")
-            )) {
-                Ok(client) => cx.set_http_client(std::sync::Arc::new(client)),
+            // GitHub avatars (`img(url)`) and the pull request queries. It has
+            // no read timeout; `repo_view::github_access::within` times GitHub's
+            // requests out instead.
+            match http::ReqwestClient::new(concat!("Randori/", env!("CARGO_PKG_VERSION"))) {
+                Ok(client) => cx.set_http_client(client),
                 Err(err) => log::warn!("no HTTP client, GitHub features are off: {err:#}"),
             }
             repo_view::bind_keys(cx);
@@ -187,26 +184,6 @@ fn main() -> Result<()> {
             // Screenshots must not replace the user's saved tabs with sample workspaces.
             let persist = args.screenshot.is_none();
             let args_light = args.light;
-            let (window, app) = gpui_kit::open_window(options, cx, |window, cx| {
-                // --light overrides the saved appearance for this run only.
-                let theme = args_light.then_some(app_view::ThemeChoice::Light);
-                cx.new(|cx| RandoriApp::new(workspaces, revset, persist, theme, window, cx))
-            })
-            .expect("failed to open the main window");
-            cx.activate(true);
-            install_app_menu(cx);
-            // after the window: it reads the settings the app loaded
-            if persist {
-                #[cfg(target_os = "linux")]
-                linux_desktop::register();
-                auto_update::init(cx);
-                app.update(cx, |app, cx| app.watch_updater(cx));
-            }
-            cx.set_global(settings_window::MainApp {
-                app: app.downgrade(),
-                window,
-                display: app.read(cx).on_display(),
-            });
             // Randori has one main window; closing it ends the app instead of
             // leaving it running with nothing to show (or only Settings).
             cx.on_window_closed(|cx, _| {
@@ -224,10 +201,34 @@ fn main() -> Result<()> {
             cx.on_action(|_: &app_view::actions::HideOthers, cx| cx.hide_other_apps());
             cx.on_action(|_: &app_view::actions::ShowAll, cx| cx.unhide_other_apps());
 
+            // GPUI opens windows asynchronously.
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                // --light overrides the saved appearance for this run only.
+                let theme = args_light.then_some(app_view::ThemeChoice::Light);
+                cx.new(|cx| RandoriApp::new(workspaces, revset, persist, theme, window, cx))
+            });
+
             let select_row = args.select_row;
             let screenshot = args.screenshot.clone();
             let keys = args.keys.clone();
             cx.spawn(async move |cx| {
+                let (window, app) = opened.await.expect("failed to open the main window");
+                cx.update(|cx| {
+                    cx.activate(true);
+                    install_app_menu(cx);
+                    // after the window: it reads the settings the app loaded
+                    if persist {
+                        #[cfg(target_os = "linux")]
+                        linux_desktop::register();
+                        auto_update::init(cx);
+                        app.update(cx, |app, cx| app.watch_updater(cx));
+                    }
+                    cx.set_global(settings_window::MainApp {
+                        app: app.downgrade(),
+                        window,
+                        display: app.read(cx).on_display(),
+                    });
+                });
                 // Wait for the workspace to load, then apply one-shot startup options.
                 wait_until_settled(cx, &app).await;
                 if let Some(row) = select_row
