@@ -162,6 +162,9 @@ pub struct DisplaySettings {
     pub message_lines: u32,
     /// Download and install new releases (`auto_update`).
     pub auto_update: bool,
+    /// Before a push that moves a bookmark on a remote sideways or
+    /// backwards, list what the remote's bookmark leaves and ask.
+    pub confirm_push_rewrite: bool,
 }
 
 impl Default for DisplaySettings {
@@ -191,6 +194,7 @@ impl Default for DisplaySettings {
             all_files: false,
             message_lines: DEFAULT_MESSAGE_LINES,
             auto_update: true,
+            confirm_push_rewrite: true,
         }
     }
 }

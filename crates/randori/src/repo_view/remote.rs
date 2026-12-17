@@ -17,7 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::{Context, Entity, SharedString, Window, div};
 
 use super::RepoView;
-use super::ops::Retry;
+use super::ops::{BoxedMutation, Retry};
+use crate::harness_mark::HarnessMark as _;
 
 use super::*;
 
@@ -62,20 +63,23 @@ impl RepoView {
             .as_ref()
             .map(|ws| ws.remotes.clone())
             .unwrap_or_default();
+        let mut pushes = Vec::new();
         for bookmark_ref in bookmarks {
             let name = bookmark_ref.as_bookmark().unwrap_or_default().to_owned();
             // A tracked bookmark goes to the remotes it tracks. An untracked one goes
             // to `origin` (or the only remote), which also starts tracking it.
-            let tracked = matches!(
-                &bookmark_ref,
-                StoreRef::LocalBookmark { tracking_remotes, .. } if !tracking_remotes.is_empty()
-            );
-            let target = if tracked {
-                None
-            } else {
-                default_remote(&remotes)
+            let tracking = match &bookmark_ref {
+                StoreRef::LocalBookmark {
+                    tracking_remotes, ..
+                } => tracking_remotes.clone(),
+                _ => Vec::new(),
             };
-            if !tracked && target.is_none() {
+            let target = if tracking.is_empty() {
+                default_remote(&remotes)
+            } else {
+                None
+            };
+            if tracking.is_empty() && target.is_none() {
                 window.push_notification(
                     Notification::info("Add a git remote to push this bookmark.")
                         .title(format!("Push {name}")),
@@ -83,6 +87,7 @@ impl RepoView {
                 );
                 continue;
             }
+            let to = target.clone().map_or(tracking, |remote| vec![remote]);
             let refspec = move |bookmark_ref: StoreRef| match &target {
                 Some(remote_name) => GitRefspec::RemoteBookmark {
                     remote_name: remote_name.clone(),
@@ -105,17 +110,138 @@ impl RepoView {
                     input: Some(input),
                 })
             });
-            self.run_mutation(
+            pushes.push(PlannedPush {
+                name,
+                remotes: to,
                 label,
-                Box::new(GitPush {
+                mutation: Box::new(GitPush {
                     refspec: refspec(bookmark_ref),
                     input: None,
                 }),
-                Some(retry),
-                window,
-                cx,
-            );
+                retry,
+            });
         }
+        if pushes.is_empty() {
+            return;
+        }
+        if !crate::settings::get(cx).display.confirm_push_rewrite {
+            self.run_pushes(pushes, window, cx);
+            return;
+        }
+        // as `jj git push` reports a bookmark moved sideways or backwards:
+        // what the remote's bookmark has that the local one does not
+        let worker = self.worker.clone();
+        let checks: Vec<(String, String)> = pushes
+            .iter()
+            .flat_map(|push| {
+                push.remotes
+                    .iter()
+                    .map(|remote| (push.name.clone(), remote.clone()))
+            })
+            .collect();
+        self.push_check = Some(cx.spawn_in(window, async move |this, cx| {
+            let rewrites = cx
+                .background_spawn(async move {
+                    checks
+                        .into_iter()
+                        .filter_map(|(name, remote)| {
+                            let revset = rewrite_revset(&name, &remote);
+                            match worker.query_headers(revset, REWRITE_LIMIT + 1) {
+                                Ok(revs) if revs.is_empty() => None,
+                                Ok(revs) => Some(Rewrite {
+                                    name,
+                                    remote,
+                                    revs: Some(revs),
+                                }),
+                                Err(err) => {
+                                    log::warn!("push direction query failed: {err:#}");
+                                    Some(Rewrite {
+                                        name,
+                                        remote,
+                                        revs: None,
+                                    })
+                                }
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.push_check = None;
+                if rewrites.is_empty() {
+                    view.run_pushes(pushes, window, cx);
+                } else {
+                    view.ask_push_rewrite(pushes, rewrites, window, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn run_pushes(
+        &mut self,
+        pushes: Vec<PlannedPush>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for push in pushes {
+            self.run_mutation(push.label, push.mutation, Some(push.retry), window, cx);
+        }
+    }
+
+    /// A push that would take revisions off a remote's bookmark: which, and
+    /// whether to push anyway.
+    fn ask_push_rewrite(
+        &mut self,
+        pushes: Vec<PlannedPush>,
+        rewrites: Vec<Rewrite>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match rewrites.as_slice() {
+            [one] => format!("Rewrite {} on {}?", one.name, one.remote),
+            _ => format!("Rewrite {} remote bookmarks?", rewrites.len()),
+        };
+        let muted = cx.theme().muted_foreground;
+        let pushes = Rc::new(std::cell::RefCell::new(Some(pushes)));
+        let view = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (view, pushes) = (view.clone(), pushes.clone());
+            dialog
+                .title(title.clone())
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .text_sm()
+                        .children(rewrites.iter().map(|rewrite| rewrite.render(muted)))
+                        .child(div().text_xs().text_color(muted).child(
+                            "As jj git push, it is refused if the remote moved since the last \
+                             fetch. Settings → General turns this question off.",
+                        )),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label("Cancel").outline()),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("push-rewrite")
+                                    .harness_mark(|| "push-rewrite")
+                                    .label("Push")
+                                    .primary(),
+                            ),
+                        ),
+                )
+                .on_ok(move |_, window, cx| {
+                    if let Some(pushes) = pushes.borrow_mut().take() {
+                        let _ = view.update(cx, |view, cx| view.run_pushes(pushes, window, cx));
+                    }
+                    true
+                })
+        });
     }
 
     /// Settings' "Fetch automatically": while it is on, a look every minute
@@ -306,6 +432,80 @@ impl RepoView {
                 })
         });
     }
+}
+
+/// Revisions a rewrite lists before "and more".
+const REWRITE_LIMIT: usize = 10;
+
+/// One bookmark's push, ready to run: `push_bookmarks` looks first at what
+/// it would take off its remotes.
+struct PlannedPush {
+    name: String,
+    /// The remotes whose bookmark it moves.
+    remotes: Vec<String>,
+    label: String,
+    mutation: BoxedMutation,
+    retry: Retry,
+}
+
+/// A push that moves `name` on `remote` sideways or backwards: the
+/// revisions the remote's bookmark leaves, newest first, `None` when they
+/// could not be read.
+struct Rewrite {
+    name: String,
+    remote: String,
+    revs: Option<Vec<RevHeader>>,
+}
+
+impl Rewrite {
+    fn render(&self, muted: gpui_kit::Hsla) -> impl IntoElement {
+        let what = match &self.revs {
+            Some(revs) if revs.len() > REWRITE_LIMIT => format!(
+                "{} on {} moves to a revision that is not after it. It leaves more than \
+                 {REWRITE_LIMIT} revisions, the newest:",
+                self.name, self.remote
+            ),
+            Some(revs) => format!(
+                "{} on {} moves to a revision that is not after it. It leaves {}:",
+                self.name,
+                self.remote,
+                match revs.len() {
+                    1 => "this revision".to_owned(),
+                    n => format!("these {n} revisions"),
+                }
+            ),
+            None => format!(
+                "Randori could not tell whether {} on {} moves forward.",
+                self.name, self.remote
+            ),
+        };
+        let rows = self
+            .revs
+            .iter()
+            .flatten()
+            .take(REWRITE_LIMIT)
+            .map(move |rev| {
+                let id = super::short_id(&rev.id.change.prefix, &rev.id.change.rest, 8);
+                let subject = rev
+                    .description
+                    .lines
+                    .first()
+                    .filter(|line| !line.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "(no description)".to_owned());
+                h_flex()
+                    .gap_2()
+                    .child(div().font_family("monospace").text_color(muted).child(id))
+                    .child(div().truncate().child(subject))
+            });
+        v_flex().gap_1().child(what).children(rows)
+    }
+}
+
+/// What the remote's `name` has that the local `name` does not: empty when
+/// the push moves it forward, or when the remote has none yet.
+fn rewrite_revset(name: &str, remote: &str) -> String {
+    format!("::remote_bookmarks(exact:{name:?}, exact:{remote:?}) ~ ::bookmarks(exact:{name:?})")
 }
 
 /// `origin` if the workspace has it, otherwise the first remote.

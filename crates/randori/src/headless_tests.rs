@@ -2281,3 +2281,103 @@ fn quitting_from_settings_asks_in_the_main_window(cx: &mut TestAppContext) {
     settings.simulate_keystrokes("secondary-q");
     assert!(asks(cx));
 }
+
+/// A push that moves a bookmark on its remote sideways (its revision
+/// described again) asks first and pushes nothing until told; one that moves
+/// it forward goes at once, and so does the rewrite once Settings turns the
+/// question off.
+#[gpui::test]
+fn a_push_that_rewrites_a_remote_bookmark_asks_first(cx: &mut TestAppContext) {
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote.git");
+    let made = Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .status()
+        .expect("git runs");
+    assert!(made.success());
+    let repo = init(dir.path());
+    jj(
+        &repo,
+        &["git", "remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    std::fs::write(repo.join("one.txt"), "one\n").unwrap();
+    jj(&repo, &["commit", "-m", "one"]);
+    std::fs::write(repo.join("side.txt"), "side\n").unwrap();
+    jj(&repo, &["commit", "-m", "side"]);
+    jj(&repo, &["bookmark", "create", "ahead", "-r", "@--"]);
+    jj(&repo, &["bookmark", "create", "aside", "-r", "@-"]);
+    jj(
+        &repo,
+        &["bookmark", "track", "ahead", "aside", "--remote", "origin"],
+    );
+    jj(&repo, &["git", "push", "-b", "ahead", "-b", "aside"]);
+    // aside's revision described again, ahead moved on to a child of its own
+    jj(&repo, &["describe", "-r", "aside", "-m", "side again"]);
+    jj(&repo, &["new", "ahead", "-m", "two"]);
+    jj(&repo, &["bookmark", "set", "ahead", "-r", "@"]);
+    jj(&repo, &["new"]);
+
+    let on_remote = |name: &str| {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(&remote)
+            .args(["rev-parse", &format!("refs/heads/{name}")])
+            .output()
+            .expect("git runs");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let repo = repo.as_path();
+    let id = |rev: &str, which: &str| {
+        jj(
+            repo,
+            &[
+                "--ignore-working-copy",
+                "log",
+                "-r",
+                rev,
+                "--no-graph",
+                "-T",
+                which,
+            ],
+        )
+    };
+    let pushed_aside = on_remote("aside");
+    let (view, cx) = open(repo, cx);
+    let select = |view: &Entity<RepoView>, name: &str, cx: &mut VisualTestContext| {
+        let change = id(name, "change_id");
+        for _ in 0..10 {
+            if view.read_with(cx, |view, _| view.selected_change()) == Some(change.clone()) {
+                return;
+            }
+            keys(view, "down", cx);
+        }
+        panic!("{name} is not in the revisions");
+    };
+
+    select(&view, "ahead", cx);
+    keys(&view, "secondary-shift-p", cx);
+    assert!(!asks(cx), "forward: no question");
+    assert_eq!(on_remote("ahead"), id("ahead", "commit_id"));
+
+    select(&view, "aside", cx);
+    keys(&view, "secondary-shift-p", cx);
+    assert!(asks(cx), "sideways: asked");
+    assert_eq!(on_remote("aside"), pushed_aside, "nothing pushed yet");
+    cx.update(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.close_dialog(cx)
+    });
+    assert!(!asks(cx));
+
+    cx.update(|_, cx| {
+        crate::settings::update_display(cx, |display| display.confirm_push_rewrite = false)
+    });
+    keys(&view, "secondary-shift-p", cx);
+    assert!(!asks(cx), "the question off");
+    assert_eq!(on_remote("aside"), id("aside", "commit_id"));
+}
