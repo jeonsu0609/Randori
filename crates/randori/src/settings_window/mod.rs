@@ -56,6 +56,11 @@ struct OpenWindow(AnyWindowHandle);
 
 impl Global for OpenWindow {}
 
+/// The Settings window is being opened.
+struct Opening;
+
+impl Global for Opening {}
+
 /// The theme's code font before Randori's setting replaced it, shown as the
 /// default and put back when the setting is cleared.
 #[derive(Clone)]
@@ -158,12 +163,24 @@ pub fn open(cx: &mut App) {
         icon: crate::linux_desktop::window_icon(),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| SettingsWindow::new(window, cx))
-    }) {
-        Ok((handle, _)) => cx.set_global(OpenWindow(handle)),
-        Err(err) => log::warn!("opening the Settings window: {err:#}"),
+    // GPUI opens windows asynchronously: until this one is built, another
+    // ⌘, would open a second.
+    if cx.has_global::<Opening>() {
+        return;
     }
+    cx.set_global(Opening);
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        cx.set_global(OpenWindow(window.window_handle()));
+        cx.new(|cx| SettingsWindow::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(|cx| cx.remove_global::<Opening>());
+        if let Err(err) = opened {
+            log::warn!("opening the Settings window: {err:#}");
+        }
+    })
+    .detach();
 }
 
 /// The Settings window, while it is open (screenshots capture it).
