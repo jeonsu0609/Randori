@@ -1571,6 +1571,51 @@ fn all_files_list_and_show_the_unchanged_ones(cx: &mut TestAppContext) {
     );
 }
 
+/// A merge of side into main made immutable by a tag: its files are what it
+/// brought into main, side.txt, as GitKraken shows a merge; its own (from
+/// its parents merged, jj's way) are none, and the switch shows them.
+#[gpui::test]
+fn an_immutable_merge_lists_what_it_brought_in(cx: &mut TestAppContext) {
+    if !has_jj() {
+        eprintln!("skipped: no jj on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init(dir.path());
+    for (file, message) in [("base.txt", "base"), ("main.txt", "main")] {
+        std::fs::write(repo.join(file), "x\n").unwrap();
+        jj(&repo, &["commit", "-m", message]);
+    }
+    jj(&repo, &["new", "@--"]);
+    std::fs::write(repo.join("side.txt"), "x\n").unwrap();
+    jj(&repo, &["commit", "-m", "side"]);
+    jj(
+        &repo,
+        &[
+            "new",
+            "description(exact:\"main\n\")",
+            "description(exact:\"side\n\")",
+            "-m",
+            "merge",
+        ],
+    );
+    jj(&repo, &["new"]);
+    jj(&repo, &["tag", "set", "-r", "@-", "v1"]);
+    let (view, cx) = open(&repo, cx);
+
+    // the log from the working copy: @, merge, …
+    keys(&view, "down", cx);
+    settle(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.file_list(cx)),
+        ["*side.txt"]
+    );
+
+    view.update(cx, |view, cx| view.set_merge_own_changes(true, cx));
+    settle(&view, cx);
+    assert!(view.read_with(cx, |view, cx| view.file_list(cx)).is_empty());
+}
+
 /// c/f.txt changed apart in "one" and "two", then "two" rebased onto
 /// "one": "two" changes c/f.txt into a conflict, and the working copy on it
 /// adds other.txt and keeps the conflict.

@@ -393,8 +393,63 @@ impl RepoView {
                     .child(Scrollbar::vertical(&self.inspector_scroll)),
             )
             .child(files_header)
+            .children(self.render_merge_base(cx))
             .child(self.render_inspector_files(cx))
             .into_any_element()
+    }
+
+    /// Under an immutable merge's file header: what its files are counted
+    /// from, and a switch to the other way (`merge_from_first_parent`).
+    fn render_merge_base(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let detail = self.inspected.detail.as_ref()?;
+        if !detail.header.is_immutable || detail.parent_ids.len() < 2 {
+            return None;
+        }
+        let theme = cx.theme();
+        let first_parent = detail.from_first_parent;
+        let (note, switch) = if first_parent {
+            let parent = detail.parents.first().cloned().unwrap_or_default();
+            (
+                format!("Changes from the first parent, {parent}"),
+                "Merge only",
+            )
+        } else {
+            (
+                "Changes the merge itself makes".to_owned(),
+                "From first parent",
+            )
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .px_4()
+                .pb_2()
+                .gap_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(div().flex_1().min_w_0().truncate().child(note))
+                .child(
+                    div()
+                        .id("merge-base")
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .hover(|style| style.underline())
+                        .child(switch)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(if first_parent {
+                                "Show only what the merge changes from its parents merged, as jj diff"
+                            } else {
+                                "Show everything the merge brought in from its other parents"
+                            })
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.set_merge_own_changes(first_parent, cx)
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Enter in the revisions: the keys go to the selected revision's files,

@@ -354,10 +354,15 @@ impl RepoView {
             to: focus.rev.id.clone(),
         };
         let asked = focus.key();
+        let first_parent = super::merge_from_first_parent(&focus.rev, self.merge_own_changes);
         let worker = self.worker.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { worker.query_revisions(set).map(build_detail) })
+                .background_spawn(async move {
+                    worker
+                        .query_revisions_from(set, first_parent)
+                        .map(build_detail)
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 // a later pick (another revision or file) owns the view now

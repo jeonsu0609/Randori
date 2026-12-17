@@ -1388,3 +1388,44 @@ async fn tree_files_are_every_file_of_the_revision() -> Result<()> {
     assert_eq!(all, sorted);
     Ok(())
 }
+
+/// A merge counted from its first parent lists what `query_comparison` from
+/// that parent lists (everything its other parent brought in), and keeps both
+/// parents; counted from its parents merged it lists less.
+#[tokio::test]
+async fn merge_from_first_parent() -> Result<()> {
+    let repo = mkrepo();
+
+    let mut session = WorkerSession::default();
+    let ws = session.load_workspace(repo.path()).await?;
+
+    let merge = revs::conflict_bookmark();
+    let set = RevSet {
+        from: merge.clone(),
+        to: merge.clone(),
+    };
+    let paths = |result: RevsResult| match result {
+        RevsResult::Detail {
+            changes, parents, ..
+        } => (
+            changes
+                .into_iter()
+                .map(|change| change.path.repo_path)
+                .collect::<Vec<_>>(),
+            parents,
+        ),
+        _ => panic!("Expected RevsResult::Detail"),
+    };
+
+    let (from_first, parents) = paths(queries::query_revisions_from(&ws, set.clone(), true).await?);
+    assert_eq!(parents.len(), 2, "both parents are still listed");
+    let (compared, _) = paths(queries::query_comparison(&ws, parents[0].id.clone(), merge).await?);
+    assert_eq!(from_first, compared);
+
+    let (merged, _) = paths(queries::query_revisions_from(&ws, set, false).await?);
+    assert!(
+        merged.len() < from_first.len(),
+        "{merged:?} from the parents merged, {from_first:?} from the first"
+    );
+    Ok(())
+}

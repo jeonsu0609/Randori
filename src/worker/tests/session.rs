@@ -306,6 +306,7 @@ async fn query_log_multi_interrupt() -> Result<()> {
             from: revs::working_copy(),
             to: revs::working_copy(),
         },
+        merge_from_first_parent: false,
     })?;
     tx.send(SessionEvent::QueryLogNextPage { tx: tx_page2 })?;
     tx.send(SessionEvent::EndSession)?;
@@ -450,6 +451,7 @@ async fn query_revs_not_found() -> Result<()> {
             from: bad_id.clone(),
             to: bad_id,
         },
+        merge_from_first_parent: false,
     })?;
     tx.send(SessionEvent::EndSession)?;
 

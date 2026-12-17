@@ -78,6 +78,9 @@ pub enum SessionEvent {
     QueryRevisions {
         tx: Sender<Result<messages::queries::RevsResult>>,
         set: messages::RevSet,
+        /// A single merge's changes from its first parent
+        /// (`queries::query_revisions_from`).
+        merge_from_first_parent: bool,
     },
     /// What changes from one revision's tree to another's.
     QueryComparison {
@@ -324,9 +327,13 @@ impl Session for WorkspaceSession<'_> {
                 SessionEvent::QueryWorkspaceRoot { tx, name } => {
                     tx.send(self.workspace_root(name))?
                 }
-                SessionEvent::QueryRevisions { tx, set } => {
-                    tx.send(queries::query_revisions(&self, set).await)?
-                }
+                SessionEvent::QueryRevisions {
+                    tx,
+                    set,
+                    merge_from_first_parent,
+                } => tx.send(
+                    queries::query_revisions_from(&self, set, merge_from_first_parent).await,
+                )?,
                 SessionEvent::QueryComparison { tx, from, to } => {
                     tx.send(queries::query_comparison(&self, from, to).await)?
                 }
@@ -555,9 +562,13 @@ impl Session for QuerySession<'_, '_> {
             let evt = rx.recv();
             log::debug!("LogQuery handling {evt:?}");
             match evt {
-                Ok(SessionEvent::QueryRevisions { tx, set }) => {
-                    tx.send(queries::query_revisions(self.ws, set).await)?
-                }
+                Ok(SessionEvent::QueryRevisions {
+                    tx,
+                    set,
+                    merge_from_first_parent,
+                }) => tx.send(
+                    queries::query_revisions_from(self.ws, set, merge_from_first_parent).await,
+                )?,
                 Ok(SessionEvent::QueryComparison { tx, from, to }) => {
                     tx.send(queries::query_comparison(self.ws, from, to).await)?
                 }
