@@ -248,6 +248,9 @@ pub(super) struct Detail {
     pub(super) files: Vec<FileItem>,
     pub(super) patches: Vec<DiffFile>,
     pub(super) conflicts: usize,
+    /// A merge's files are what changes from its first parent, not from its
+    /// parents merged (`RepoView::merge_from_first_parent`).
+    pub(super) from_first_parent: bool,
 }
 
 impl RowData {
@@ -353,6 +356,12 @@ impl FileItem {
 }
 
 impl Detail {
+    /// The detail, its files counted from its first parent or not.
+    pub(super) fn first_parent(mut self, from_first_parent: bool) -> Self {
+        self.from_first_parent = from_first_parent;
+        self
+    }
+
     /// Whether the revision changes a file: one whose files are conflicts
     /// kept from the parent alone has nothing to commit or include.
     pub(super) fn has_changes(&self) -> bool {
@@ -416,6 +425,7 @@ pub(super) fn build_detail(result: RevsResult) -> Option<Detail> {
         files,
         patches,
         conflicts: conflicts.len(),
+        from_first_parent: false,
     })
 }
 

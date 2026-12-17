@@ -457,7 +457,21 @@ pub fn query_revision(ws: &WorkspaceSession<'_>, id: &RevId) -> Result<Option<Re
 }
 
 /// Read display details for a revset (limited to sequences). Returns headers in topological order (children first).
+#[cfg(test)]
 pub async fn query_revisions(ws: &WorkspaceSession<'_>, set: RevSet) -> Result<RevsResult> {
+    query_revisions_from(ws, set, false).await
+}
+
+/// [`query_revisions`], a single merge's changes counted from its first parent
+/// when `merge_from_first_parent`: what the merge brought into that line, as
+/// `git show --first-parent` lists it. Otherwise (and for any other set) they
+/// are counted from its parents merged, as `jj diff` does, which leaves a
+/// merge that resolved nothing with no changes.
+pub async fn query_revisions_from(
+    ws: &WorkspaceSession<'_>,
+    set: RevSet,
+    merge_from_first_parent: bool,
+) -> Result<RevsResult> {
     // resolve singleton or arbitrary revset
     let commits = if set.from.change.hex == set.to.change.hex {
         match ws.resolve_optional_id(&set.from)? {
@@ -474,7 +488,10 @@ pub async fn query_revisions(ws: &WorkspaceSession<'_>, set: RevSet) -> Result<R
     // trees before and after the revset
     let oldest_commit = commits.last().ok_or(anyhow!("slice is_empty()"))?;
     let oldest_parents = oldest_commit.parents().await?;
-    let parent_tree = rewrite::merge_commit_trees(ws.repo(), &oldest_parents).await?;
+    let parent_tree = match oldest_parents.as_slice() {
+        [first, _, ..] if merge_from_first_parent && commits.len() == 1 => first.tree(),
+        _ => rewrite::merge_commit_trees(ws.repo(), &oldest_parents).await?,
+    };
 
     let newest_commit = commits.first().ok_or(anyhow!("slice is_empty()"))?;
     let final_tree = newest_commit.tree();

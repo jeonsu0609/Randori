@@ -220,7 +220,22 @@ impl Worker {
 
     /// Loads headers, parents and the combined diff for a revision set.
     pub fn query_revisions(&self, set: RevSet) -> Result<RevsResult> {
-        self.call(|tx| SessionEvent::QueryRevisions { tx, set })?
+        self.query_revisions_from(set, false)
+    }
+
+    /// [`Self::query_revisions`], a single merge's changes counted from its
+    /// first parent when `merge_from_first_parent` (as GitKraken shows a
+    /// merge), not from its parents merged.
+    pub fn query_revisions_from(
+        &self,
+        set: RevSet,
+        merge_from_first_parent: bool,
+    ) -> Result<RevsResult> {
+        self.call(|tx| SessionEvent::QueryRevisions {
+            tx,
+            set,
+            merge_from_first_parent,
+        })?
     }
 
     /// What changes from `from`'s tree to `to`'s, as a detail of `to` with

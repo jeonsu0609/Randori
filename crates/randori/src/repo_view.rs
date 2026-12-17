@@ -402,6 +402,9 @@ pub struct RepoView {
     scroll: UniformListScrollHandle,
     /// The revision inspected: its detail and the files picked in it.
     inspected: Inspected,
+    /// An immutable merge lists what changes from its parents merged (what the
+    /// merge itself resolved, as `jj diff`) instead of from its first parent.
+    merge_own_changes: bool,
     /// A revision ⌘-clicked to compare with the selected one.
     compare: Option<compare::Comparison>,
     /// Every file of the inspected revision, with all files shown.
@@ -825,6 +828,7 @@ impl RepoView {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             inspected: Inspected::default(),
+            merge_own_changes: false,
             compare: None,
             all_files: Default::default(),
             folders: Default::default(),
@@ -1867,13 +1871,20 @@ impl RepoView {
             from: row.revision.id.clone(),
             to: row.revision.id.clone(),
         };
+        let first_parent = self.merge_from_first_parent(&row.revision);
         self.inspected.loading = true;
         let worker = self.worker.clone();
         self.inspected.task = Some(cx.spawn(async move |this, cx| {
             // Parsing every file's patch can take a while on a large commit;
             // keep it off the UI thread with the query itself.
             let result = cx
-                .background_spawn(async move { worker.query_revisions(set).map(build_detail) })
+                .background_spawn(async move {
+                    worker
+                        .query_revisions_from(set, first_parent)
+                        .map(|result| {
+                            build_detail(result).map(|detail| detail.first_parent(first_parent))
+                        })
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.inspected.loading = false;
@@ -2248,6 +2259,26 @@ impl RepoView {
         self.description.loaded = Some((change, text));
     }
 
+    /// Whether `rev`'s files are counted from its first parent: an immutable
+    /// merge, history that came in, shows what the merge brought into the line
+    /// of its first parent, as GitKraken and `git show --first-parent` do;
+    /// counted from its parents merged (jj's way) a merge that resolved
+    /// nothing changes nothing. A mutable merge keeps jj's way, its files the
+    /// ones its file commands act on.
+    pub(super) fn merge_from_first_parent(&self, rev: &RevHeader) -> bool {
+        merge_from_first_parent(rev, self.merge_own_changes)
+    }
+
+    /// Switches an immutable merge between its changes from its first parent
+    /// and its own (from its parents merged), and loads them again.
+    pub(super) fn set_merge_own_changes(&mut self, own: bool, cx: &mut Context<Self>) {
+        if self.merge_own_changes != own {
+            self.merge_own_changes = own;
+            self.load_detail(cx);
+            cx.notify();
+        }
+    }
+
     fn detail_is_immutable(&self) -> bool {
         self.inspected
             .detail
@@ -2420,6 +2451,12 @@ fn rows_as_text(rows: &[file_list::FileRow], detail: &model::Detail) -> Vec<Stri
             FileRow::Unchanged { path, depth, .. } => format!("{}{path}", "  ".repeat(*depth)),
         })
         .collect()
+}
+
+/// [`RepoView::merge_from_first_parent`], with `own` its switch to the merge's
+/// own changes.
+fn merge_from_first_parent(rev: &RevHeader, own: bool) -> bool {
+    rev.is_immutable && rev.parent_ids.len() > 1 && !own
 }
 
 #[cfg(test)]
