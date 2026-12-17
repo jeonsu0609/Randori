@@ -1611,9 +1611,29 @@ fn an_immutable_merge_lists_what_it_brought_in(cx: &mut TestAppContext) {
         ["*side.txt"]
     );
 
+    // the full view of side.txt follows the switch too
+    view.update_in(cx, |view, window, cx| view.focus_files(window, cx));
+    keys(&view, "enter", cx);
+    let full_view = |view: &Entity<RepoView>, cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        loop {
+            settle(view, cx);
+            if let Some(changes) = view.read_with(cx, |view, _| view.full_view_changes()) {
+                return changes;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the full view did not load"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    assert!(full_view(&view, cx), "side.txt added from the first parent");
+
     view.update(cx, |view, cx| view.set_merge_own_changes(true, cx));
     settle(&view, cx);
     assert!(view.read_with(cx, |view, cx| view.file_list(cx)).is_empty());
+    assert!(!full_view(&view, cx), "unchanged from the parents merged");
 }
 
 /// c/f.txt changed apart in "one" and "two", then "two" rebased onto

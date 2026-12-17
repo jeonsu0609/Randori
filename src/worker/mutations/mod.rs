@@ -83,7 +83,10 @@ impl Mutation for ExternalDiff {
     ) -> Result<MutationResult> {
         let commit = ws.resolve_change_id(&self.id)?;
         let parents = commit.parents().await?;
-        let from_tree = rewrite::merge_commit_trees(ws.repo(), &parents).await?;
+        let from_tree = match parents.as_slice() {
+            [first, _, ..] if self.from_first_parent => first.tree(),
+            _ => rewrite::merge_commit_trees(ws.repo(), &parents).await?,
+        };
         let to_tree = commit.tree();
 
         // a program given, or else the one jj's config names
@@ -1050,7 +1053,7 @@ mod tests {
     use super::*;
     use crate::{
         messages::{
-            RevSet, StoreRef,
+            RevId, RevSet, StoreRef, TreePath,
             mutations::{CreateRevision, DescribeRevision, MoveRef},
             queries::RevsResult,
         },
@@ -1102,6 +1105,7 @@ mod tests {
                 "$left".to_owned(),
                 "$right".to_owned(),
             ]),
+            from_first_parent: false,
         }
         .execute_unboxed(&mut ws)
         .await?;
@@ -1119,6 +1123,84 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(out.path().join("left")).unwrap(), before);
         assert_eq!(fs::read_to_string(right).unwrap(), "changed\n");
+        Ok(())
+    }
+
+    /// The two versions "Open in diff tool" gives a program for `path` in
+    /// `id`, once it has copied them.
+    #[cfg(unix)]
+    async fn diff_tool_sides(
+        ws: &mut WorkspaceSession<'_>,
+        id: RevId,
+        path: TreePath,
+        from_first_parent: bool,
+    ) -> Result<(String, String)> {
+        let out = tempfile::tempdir().unwrap();
+        let script = format!(
+            "cp \"$0\" '{dir}/left.part' && cp \"$1\" '{dir}/right.part' && \
+             mv '{dir}/left.part' '{dir}/left' && mv '{dir}/right.part' '{dir}/right'",
+            dir = out.path().display()
+        );
+        ExternalDiff {
+            id,
+            path,
+            tool: Some(vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                script,
+                "$left".to_owned(),
+                "$right".to_owned(),
+            ]),
+            from_first_parent,
+        }
+        .execute_unboxed(ws)
+        .await?;
+        let right = out.path().join("right");
+        let start = std::time::Instant::now();
+        while !right.exists() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the program did not run"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok((
+            fs::read_to_string(out.path().join("left")).unwrap(),
+            fs::read_to_string(right).unwrap(),
+        ))
+    }
+
+    /// A file a merge brought in, opened in the diff tool from the merge's
+    /// first parent, differs; from its parents merged (jj's way) it does not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_diff_of_a_merge_from_its_first_parent() -> Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        let merge = revs::conflict_bookmark();
+        let set = RevSet {
+            from: merge.clone(),
+            to: merge.clone(),
+        };
+        let paths = |result: RevsResult| match result {
+            RevsResult::Detail { changes, .. } => changes
+                .into_iter()
+                .map(|change| change.path)
+                .collect::<Vec<_>>(),
+            _ => panic!("Expected RevsResult::Detail"),
+        };
+        let own = paths(queries::query_revisions_from(&ws, set.clone(), false).await?);
+        let path = paths(queries::query_revisions_from(&ws, set, true).await?)
+            .into_iter()
+            .find(|path| !own.iter().any(|own| own.repo_path == path.repo_path))
+            .expect("a file the merge brought in");
+
+        let (left, right) = diff_tool_sides(&mut ws, merge.clone(), path.clone(), true).await?;
+        assert_ne!(left, right, "from the first parent");
+        let (left, right) = diff_tool_sides(&mut ws, merge, path, false).await?;
+        assert_eq!(left, right, "from the parents merged");
         Ok(())
     }
 

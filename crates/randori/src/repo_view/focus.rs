@@ -345,6 +345,31 @@ impl RepoView {
         }
     }
 
+    /// The full view's diff again when it shows an immutable merge, whose
+    /// files are now counted the other way (`set_merge_own_changes`).
+    pub(super) fn reload_merge_focus(&mut self, cx: &mut Context<Self>) {
+        let Some(focus) = self.center.file_mut() else {
+            return;
+        };
+        if !focus.rev.is_immutable || focus.rev.parent_ids.len() < 2 {
+            return;
+        }
+        focus.hunks.clear();
+        focus.diff_load = Load::Loading;
+        self.load_focus_diff(cx);
+    }
+
+    /// Whether the full view's diff shows a change: `None` while it loads or
+    /// with no full view open (the tests').
+    #[cfg(test)]
+    pub(crate) fn full_view_changes(&self) -> Option<bool> {
+        match &self.center.file()?.diff_load {
+            Load::Loading => None,
+            Load::Ready(()) => Some(true),
+            _ => Some(false),
+        }
+    }
+
     fn load_focus_diff(&mut self, cx: &mut Context<Self>) {
         let Some(focus) = self.center.file_mut() else {
             return;

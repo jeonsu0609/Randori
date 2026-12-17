@@ -1167,6 +1167,12 @@ impl RepoView {
             );
             return;
         };
+        // the version the inspector lists it from
+        let from_first_parent = self
+            .inspected
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.from_first_parent);
         let label = format!("Open {} in diff tool", path.repo_path);
         self.run_mutation(
             label,
@@ -1174,6 +1180,7 @@ impl RepoView {
                 id,
                 path,
                 tool: Some(tool),
+                from_first_parent,
             }),
             None,
             window,
