@@ -2275,6 +2275,7 @@ impl RepoView {
         if self.merge_own_changes != own {
             self.merge_own_changes = own;
             self.load_detail(cx);
+            self.reload_merge_focus(cx);
             cx.notify();
         }
     }

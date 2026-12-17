@@ -322,6 +322,10 @@ pub struct ExternalDiff {
     /// choice of a diff application).
     #[serde(default)]
     pub tool: Option<Vec<String>>,
+    /// A merge's file from its first parent, as the inspector lists an
+    /// immutable merge's files, not from its parents merged.
+    #[serde(default)]
+    pub from_first_parent: bool,
 }
 
 /// Resolves a file's conflict in the user's configured external merge tool
