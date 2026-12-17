@@ -19,7 +19,7 @@ randori-core = { path = "../.." }
 # The languages a repository most often holds, not `tree-sitter-languages`,
 # which builds every grammar gpui-kit has into each release. JSON comes with
 # `tree-sitter` itself; a file in a language left out reads as before.
-gpui-kit = { version = "0.12.0", features = [
+gpui-kit = { version = "1.0.0", features = [
     "tree-sitter-bash",
     "tree-sitter-c",
     "tree-sitter-cpp",
@@ -58,11 +58,18 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 # A caret range, not `=`: Cargo unifies it with gpui-kit's exact pin, so bumping
 # gpui-kit needs no edit here. If gpui-kit ever leaves 0.3, the screenshot build
 # fails to compile instead of silently testing a different gpui.
-gpui-pre = { version = "0.3", features = ["test-support"], optional = true }
-# GPUI's HTTP client (the gpui release gpui-kit pins), for GitHub pull
-# requests and avatar images.
-reqwest_client = { version = "0.3", package = "gpui-pre-reqwest-client" }
-http_client = { version = "0.3", package = "gpui-pre-http-client" }
+gpui = { version = "0.3", features = ["test-support"], optional = true }
+# GPUI's HTTP interface (the gpui release gpui-kit pins), for GitHub pull
+# requests and avatar images. GPUI publishes no client for it; `http.rs`
+# implements it on reqwest, which needs a Tokio runtime to drive requests.
+http_client = { version = "0.3", package = "gpui_http_client" }
+reqwest = { version = "0.12", default-features = false, features = [
+    "http2",
+    "macos-system-configuration",
+    "rustls-tls-native-roots",
+    "stream",
+] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 # The terminal panel: the shell's PTY and screen (escape sequences, scrollback).
 alacritty_terminal = "0.26.0"
 
@@ -70,13 +77,13 @@ alacritty_terminal = "0.26.0"
 tempfile = "3.27"
 # headless UI tests (`headless_tests.rs`): views in GPUI's test window, no
 # screen. GPUI's own harness (gpui-kit's `test-support` would pull in GPUI
-# Fast, whose exact pins clash with gpui-pre's). Named `gpui`, which the
+# Fast, whose exact pins clash with official GPUI's). Named `gpui`, which the
 # `#[gpui::test]` macro's expansion names.
-gpui = { package = "gpui-pre", version = "0.3", features = ["test-support"] }
+gpui = { version = "0.3", features = ["test-support"] }
 
 [features]
 # `randori --screenshot out.png` renders the first screen offscreen (README images, visual checks).
-screenshot = ["dep:gpui-pre", "dep:gpui-pre-macos", "dep:image"]
+screenshot = ["dep:gpui", "dep:gpui_platform_macos", "dep:image"]
 
 # The X11 window icon (`linux_desktop::window_icon`): the PNG decoder gpui
 # already builds.
@@ -85,4 +92,4 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The macOS window implements the offscreen render only with its own test-support.
 [target."cfg(target_os = \"macos\")".dependencies]
-gpui-pre-macos = { version = "0.3", features = ["test-support"], optional = true }
+gpui_platform_macos = { version = "0.3", features = ["test-support"], optional = true }

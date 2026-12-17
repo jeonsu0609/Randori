@@ -1,0 +1,188 @@
+//! GPUI's HTTP client: GitHub pull requests, avatar images (`img(url)`) and
+//! the update download. Official GPUI defines the `HttpClient` interface but
+//! publishes no implementation, so this one sends through reqwest. reqwest
+//! needs a Tokio runtime, which GPUI's executors are not: requests are sent on
+//! a one-thread runtime of this module's own.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use futures::{AsyncReadExt as _, FutureExt as _, TryStreamExt as _, future::BoxFuture};
+use http_client::{AsyncBody, HttpClient, Inner, RedirectPolicy, RequestTimeout, Url, http};
+use reqwest::header::HeaderValue;
+
+pub struct ReqwestClient {
+    /// Follows redirects (reqwest's default, up to ten).
+    client: reqwest::Client,
+    /// For a request that asks not to follow them: reqwest sets the policy
+    /// per client, not per request.
+    no_redirects: reqwest::Client,
+    user_agent: HeaderValue,
+}
+
+impl ReqwestClient {
+    /// A client that names itself `user_agent` on every request.
+    pub fn new(user_agent: &str) -> anyhow::Result<Arc<Self>> {
+        let user_agent = HeaderValue::from_str(user_agent)?;
+        let builder = || {
+            reqwest::Client::builder()
+                .use_rustls_tls()
+                .user_agent(user_agent.clone())
+                .connect_timeout(Duration::from_secs(10))
+                // Drop connections that silently went bad (NAT timeouts)
+                // instead of reusing them.
+                .tcp_keepalive(Duration::from_secs(30))
+                .pool_idle_timeout(Duration::from_secs(30))
+        };
+        Ok(Arc::new(Self {
+            client: builder().build()?,
+            no_redirects: builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            user_agent,
+        }))
+    }
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("randori-http")
+            .enable_all()
+            .build()
+            .expect("starting the HTTP runtime")
+    })
+}
+
+impl HttpClient for ReqwestClient {
+    fn user_agent(&self) -> Option<&HeaderValue> {
+        Some(&self.user_agent)
+    }
+
+    fn proxy(&self) -> Option<&Url> {
+        None
+    }
+
+    fn send(
+        &self,
+        req: http::Request<AsyncBody>,
+    ) -> BoxFuture<'static, anyhow::Result<http::Response<AsyncBody>>> {
+        let (parts, body) = req.into_parts();
+        let client = match parts.extensions.get::<RedirectPolicy>() {
+            Some(RedirectPolicy::NoFollow) => &self.no_redirects,
+            _ => &self.client,
+        };
+        let mut request = client
+            .request(parts.method, parts.uri.to_string())
+            .headers(parts.headers);
+        if let Some(timeout) = parts.extensions.get::<RequestTimeout>() {
+            request = request.timeout(timeout.0);
+        }
+        async move {
+            // Randori's request bodies are small (GraphQL, JSON): a streamed
+            // one is read whole before sending.
+            let request = request.body(match body.0 {
+                Inner::Empty => reqwest::Body::default(),
+                Inner::Bytes(cursor) => cursor.into_inner().into(),
+                Inner::AsyncReader(mut reader) => {
+                    let mut bytes = Vec::new();
+                    reader.read_to_end(&mut bytes).await?;
+                    bytes.into()
+                }
+            });
+            let sent = runtime().spawn(request.send());
+            // Dropping the request (a closed view) cancels it on the runtime.
+            let abort = sent.abort_handle();
+            let _cancel = Cancel(abort);
+            let mut response = sent
+                .await
+                .context("HTTP request task")?
+                .map_err(reqwest::Error::without_url)?;
+
+            let mut builder = http::Response::builder()
+                .status(response.status().as_u16())
+                .version(response.version());
+            if let Some(headers) = builder.headers_mut() {
+                *headers = std::mem::take(response.headers_mut());
+            }
+            // The body streams in as the caller reads it; the runtime's I/O
+            // driver keeps running, so reading it from GPUI's executor works.
+            let reader = response
+                .bytes_stream()
+                .map_err(|err| std::io::Error::other(err.without_url()))
+                .into_async_read();
+            Ok(builder.body(AsyncBody::from_reader(reader))?)
+        }
+        .boxed()
+    }
+}
+
+struct Cancel(tokio::task::AbortHandle);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// Serves `responses` in order, one per connection, and returns the base URL.
+    fn serve(responses: Vec<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        url
+    }
+
+    fn read(client: &ReqwestClient, url: &str, follow: bool) -> (u16, String) {
+        futures::executor::block_on(async {
+            let mut response = client.get(url, AsyncBody::empty(), follow).await.unwrap();
+            let mut body = String::new();
+            response.body_mut().read_to_string(&mut body).await.unwrap();
+            (response.status().as_u16(), body)
+        })
+    }
+
+    #[test]
+    fn a_response_body_is_read_off_the_runtime() {
+        let url = serve(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into(),
+        ]);
+        let client = ReqwestClient::new("Randori/test").unwrap();
+        assert_eq!(read(&client, &url, true), (200, "hello".into()));
+    }
+
+    #[test]
+    fn a_redirect_is_followed_only_when_asked() {
+        const MOVED: &str = "HTTP/1.1 302 Found\r\nLocation: /there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let client = ReqwestClient::new("Randori/test").unwrap();
+
+        let url = serve(vec![
+            MOVED.into(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+        ]);
+        assert_eq!(read(&client, &url, true), (200, "ok".into()));
+
+        let url = serve(vec![MOVED.into()]);
+        assert_eq!(read(&client, &url, false).0, 302);
+    }
+}
