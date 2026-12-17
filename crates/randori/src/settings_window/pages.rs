@@ -85,26 +85,44 @@ pub(super) fn general_page(cx: &App) -> SettingPage {
                     SettingItem::render(|_, _, cx| source_folders(cx)).keywords(["source folders"]),
                 )
             };
-            group.item(
-                SettingItem::new(
-                    "Fetch automatically",
-                    SettingField::dropdown(
-                        AUTO_FETCH_CHOICES
-                            .iter()
-                            .map(|(mins, label)| (mins.to_string().into(), (*label).into()))
-                            .collect(),
-                        |cx| display(cx).auto_fetch_mins.to_string().into(),
-                        |value, cx| {
-                            let mins = value.parse().unwrap_or(0);
-                            settings::update_display(cx, |d| d.auto_fetch_mins = mins)
-                        },
+            group
+                .item(
+                    SettingItem::new(
+                        "Fetch automatically",
+                        SettingField::dropdown(
+                            AUTO_FETCH_CHOICES
+                                .iter()
+                                .map(|(mins, label)| (mins.to_string().into(), (*label).into()))
+                                .collect(),
+                            |cx| display(cx).auto_fetch_mins.to_string().into(),
+                            |value, cx| {
+                                let mins = value.parse().unwrap_or(0);
+                                settings::update_display(cx, |d| d.auto_fetch_mins = mins)
+                            },
+                        ),
+                    )
+                    .description(
+                        "Runs jj git fetch for every open tab. A fetch that fails (no network, \
+                         a remote that asks for a password) is skipped quietly.",
                     ),
                 )
-                .description(
-                    "Runs jj git fetch for every open tab. A fetch that fails (no network, \
-                         a remote that asks for a password) is skipped quietly.",
-                ),
-            )
+                .item(
+                    SettingItem::new(
+                        "Ask before rewriting a remote bookmark",
+                        SettingField::switch(
+                            |cx| display(cx).confirm_push_rewrite,
+                            |value, cx| {
+                                settings::update_display(cx, |d| d.confirm_push_rewrite = value)
+                            },
+                        )
+                        .default_value(true),
+                    )
+                    .description(
+                        "A push that moves a bookmark on a remote sideways or backwards (after a \
+                     rebase or a rewrite) first lists the revisions the remote's bookmark \
+                     leaves. A push that moves it forward never asks.",
+                    ),
+                )
         })
         .group(
             SettingGroup::new().title("Updates").item(

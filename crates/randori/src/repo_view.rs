@@ -468,6 +468,8 @@ pub struct RepoView {
     /// move (see `ops::when_moved_forward`); the tab is not settled until it
     /// is answered.
     direction_check: Option<Task<()>>,
+    /// The look before a push at what it would take off a remote (`remote`).
+    push_check: Option<Task<()>>,
     /// The sizes of the side panel, the middle and the inspector (see
     /// `panels::fit_fixed_panels`); `body_layout_bare` those of the middle
     /// and the inspector with the side panel hidden. One state for both would
@@ -863,6 +865,7 @@ impl RepoView {
             pick: None,
             dialog_subscription: None,
             direction_check: None,
+            push_check: None,
             body_layout: cx.new(|_| ResizableState::default()),
             body_layout_bare: cx.new(|_| ResizableState::default()),
             avatars: Rc::default(),
@@ -915,6 +918,7 @@ impl RepoView {
             && !self.conflicts.loading
             && !self.picked_up_pending()
             && self.direction_check.is_none()
+            && self.push_check.is_none()
     }
 
     /// Moves keyboard focus to the revision list (e.g. when its tab is selected).
