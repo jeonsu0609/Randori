@@ -265,6 +265,7 @@ impl Session for WorkerSession {
 
                     ws.import_and_snapshot(false, true).await?;
 
+                    ws.mark_status_reported();
                     tx.send(ws.format_config())?;
 
                     match ws.handle_events(rx).await.context("WorkspaceSession")? {
@@ -387,28 +388,31 @@ impl Session for WorkspaceSession<'_> {
                     handle_query(&mut state, &self, tx, rx, revset_string, None).await?;
                 }
                 SessionEvent::ExecuteSnapshot { force, tx } => {
-                    // `import_and_snapshot` loads the head too; this one tells
-                    // whether another process changed the repository
-                    let updated_head = self.load_at_head().await?;
+                    // `import_and_snapshot` loads the head too, but not when
+                    // snapshots are off: another process's operation is still
+                    // picked up
+                    self.load_at_head().await?;
                     let auto_update_stale = self
                         .data
                         .workspace_settings
                         .get_bool("snapshot.auto-update-stale")
                         .unwrap_or(false);
-                    let before = self.repo().op_id().clone();
                     let updated_wc = self.import_and_snapshot(force, auto_update_stale).await?;
-                    // importing Git's HEAD or refs (a `git commit` in a colocated
-                    // repository) records an operation without changing the
-                    // working copy; the client still needs the new status
-                    let imported = self.repo().op_id() != &before;
-                    if updated_wc || imported || updated_head {
+                    // any operation the client has had no status for: another
+                    // process's, an import of Git's HEAD or refs (a `git commit`
+                    // in a colocated repository), or one a command loaded and
+                    // returned no status for (refused, or nothing to do)
+                    if updated_wc || self.status_unreported() {
+                        self.mark_status_reported();
                         tx.send(Some(self.format_status()))?;
                     } else {
                         tx.send(None)?;
                     }
                 }
                 SessionEvent::LoadHead { tx } => {
-                    if self.load_at_head().await? {
+                    self.load_at_head().await?;
+                    if self.status_unreported() {
+                        self.mark_status_reported();
                         tx.send(Some(self.format_status()))?;
                     } else {
                         tx.send(None)?;
@@ -430,7 +434,15 @@ impl Session for WorkspaceSession<'_> {
                     {
                         Ok(result) => {
                             tx.send(match result {
-                                Ok(result) => result,
+                                Ok(result) => {
+                                    if matches!(
+                                        result,
+                                        messages::mutations::MutationResult::Updated { .. }
+                                    ) {
+                                        self.mark_status_reported();
+                                    }
+                                    result
+                                }
                                 Err(err) => {
                                     let err = err.context(error_message);
                                     log::error!("{err:?}");

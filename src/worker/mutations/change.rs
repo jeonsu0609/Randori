@@ -1586,6 +1586,78 @@ mod tests {
         Ok(())
     }
 
+    /// a refused command has loaded the operation another process recorded, but its result
+    /// carries no status: the next snapshot still reports it, or the client keeps the working
+    /// copy's old counts while its log shows the new operation
+    #[tokio::test]
+    async fn a_snapshot_reports_the_operation_a_refused_command_loaded() -> anyhow::Result<()> {
+        use crate::messages::{RepoConfig, RepoStatus};
+        use crate::worker::{Session as _, SessionEvent};
+
+        let repo = mkrepo();
+        let (tx, rx) = std::sync::mpsc::channel::<SessionEvent>();
+        let worker = std::thread::spawn(move || {
+            pollster::block_on(WorkerSession::default().handle_events(&rx))
+        });
+        let (tx_load, rx_load) = std::sync::mpsc::channel::<Result<RepoConfig>>();
+        tx.send(SessionEvent::OpenWorkspace {
+            tx: tx_load,
+            wd: Some(repo.path().to_owned()),
+        })?;
+        rx_load.recv()??;
+
+        let mut other_session = WorkerSession::default();
+        let mut other = other_session.load_workspace(repo.path()).await?;
+        let described = DescribeRevision {
+            id: revs::hunk_child_single(),
+            new_description: "described elsewhere".to_owned(),
+            reset_author: false,
+        }
+        .execute_unboxed(&mut other)
+        .await?;
+        assert_matches!(described, MutationResult::Updated { .. });
+        let expected = other.format_status();
+
+        let (tx_result, rx_result) = std::sync::mpsc::channel();
+        tx.send(SessionEvent::ExecuteMutation {
+            tx: tx_result,
+            mutation: Box::new(DescribeRevision {
+                id: revs::hunk_child_single(),
+                new_description: "described here".to_owned(),
+                reset_author: false,
+            }),
+            options: MutationOptions::default(),
+        })?;
+        let result = rx_result.recv()?;
+        assert!(
+            !matches!(result, MutationResult::Updated { .. }),
+            "the command is refused: {result:?}"
+        );
+
+        let (tx_status, rx_status) = std::sync::mpsc::channel::<Option<RepoStatus>>();
+        tx.send(SessionEvent::ExecuteSnapshot {
+            force: false,
+            tx: tx_status,
+        })?;
+        let status = rx_status
+            .recv()?
+            .expect("the snapshot reports the new operation");
+        assert_eq!(status.working_copy.hex, expected.working_copy.hex);
+        assert_eq!(status.working_copy_changes, expected.working_copy_changes);
+
+        // reported once: the next snapshot finds nothing new
+        let (tx_again, rx_again) = std::sync::mpsc::channel::<Option<RepoStatus>>();
+        tx.send(SessionEvent::ExecuteSnapshot {
+            force: false,
+            tx: tx_again,
+        })?;
+        assert!(rx_again.recv()?.is_none());
+
+        tx.send(SessionEvent::EndSession)?;
+        worker.join().expect("the worker thread")?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn move_hunk_invalid() -> anyhow::Result<()> {
         let repo = mkrepo();
