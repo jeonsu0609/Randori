@@ -161,6 +161,28 @@ async fn colocated_workspace_imports_from_git() -> Result<()> {
     Ok(())
 }
 
+/// another process (the jj CLI) moves Git's HEAD while a session holds an older view: the
+/// session must catch up before importing HEAD, not take the move for one made by Git alone and
+/// leave a working-copy commit of its own on top of it
+#[tokio::test]
+async fn a_stale_session_does_not_take_another_process_s_head_for_git_s() -> Result<()> {
+    let repo = mkcolocated().await?;
+
+    let mut stale_session = WorkerSession::default();
+    let mut stale = stale_session.load_workspace(repo.path()).await?;
+    let mut other_session = WorkerSession::default();
+    let mut other = other_session.load_workspace(repo.path()).await?;
+
+    commit_file(&mut other, "a.txt").await?;
+    stale.import_and_snapshot(true, false).await?;
+
+    assert_eq!(stale.wc_id(), other.wc_id(), "one working-copy commit");
+    let heads = stale.repo().view().heads().len();
+    assert_eq!(heads, 1, "no second working-copy commit is left behind");
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn add_workspace_creates_worktree() -> Result<()> {
     let repo = mkcolocated().await?;

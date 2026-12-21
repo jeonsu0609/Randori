@@ -1154,6 +1154,12 @@ impl WorkspaceSession<'_> {
             return Ok(false);
         }
 
+        // Git's HEAD is compared with the view this session holds: one older
+        // than the repository's (the jj CLI moved HEAD since) would take the
+        // move for one made by Git alone and check out a working-copy commit
+        // of its own on top, which the concurrent operations then leave behind
+        self.load_at_head().await?;
+
         if self.is_colocated {
             self.import_git_head().await?;
         }
