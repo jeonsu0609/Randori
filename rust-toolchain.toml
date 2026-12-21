@@ -1,6 +1,7 @@
-# Randori: jj-lib 0.47 needs rustc 1.97.1+, and gpui-pre 0.3.15 (gpui-kit 0.12)
-# uses library features stabilized in 1.100 (trim_prefix_suffix). Pinned here so
-# the machine-wide default toolchain does not have to move.
+# Randori: jj-lib 0.47 needs rustc 1.97.1+, and gpui-kit 0.12 (gpui-pre 0.3.15)
+# needed library features stabilized in 1.100 (trim_prefix_suffix); gpui-kit 1.0
+# on official GPUI 0.3.0 builds with it too. Pinned here so the machine-wide
+# default toolchain does not have to move.
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
