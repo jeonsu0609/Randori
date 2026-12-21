@@ -8,7 +8,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use futures::{AsyncReadExt as _, FutureExt as _, TryStreamExt as _, future::BoxFuture};
+use futures::{
+    AsyncReadExt as _, FutureExt as _, SinkExt as _, TryStreamExt as _, future::BoxFuture,
+};
 use http_client::{AsyncBody, HttpClient, Inner, RedirectPolicy, RequestTimeout, Url, http};
 use reqwest::header::HeaderValue;
 
@@ -93,7 +95,8 @@ impl HttpClient for ReqwestClient {
                     bytes.into()
                 }
             });
-            let sent = runtime().spawn(request.send());
+            // `send` sets the timeout's timer as it is called: on the runtime.
+            let sent = runtime().spawn(async move { request.send().await });
             // Dropping the request (a closed view) cancels it on the runtime.
             let abort = sent.abort_handle();
             let _cancel = Cancel(abort);
@@ -108,13 +111,26 @@ impl HttpClient for ReqwestClient {
             if let Some(headers) = builder.headers_mut() {
                 *headers = std::mem::take(response.headers_mut());
             }
-            // The body streams in as the caller reads it; the runtime's I/O
-            // driver keeps running, so reading it from GPUI's executor works.
-            let reader = response
-                .bytes_stream()
-                .map_err(|err| std::io::Error::other(err.without_url()))
-                .into_async_read();
-            Ok(builder.body(AsyncBody::from_reader(reader))?)
+            // reqwest reads the body with Tokio's timers and I/O, which panic
+            // off the runtime ("no reactor running"), and GPUI's executors are
+            // not one: the body is read on the runtime and its chunks are
+            // handed over. The reader dropped, the next send fails and the
+            // reading stops.
+            let (mut chunks, received) = futures::channel::mpsc::channel(4);
+            runtime().spawn(async move {
+                loop {
+                    let chunk = match response.chunk().await {
+                        Ok(Some(chunk)) => Ok(chunk),
+                        Ok(None) => return,
+                        Err(err) => Err(std::io::Error::other(err.without_url())),
+                    };
+                    let failed = chunk.is_err();
+                    if chunks.send(chunk).await.is_err() || failed {
+                        return;
+                    }
+                }
+            });
+            Ok(builder.body(AsyncBody::from_reader(received.into_async_read()))?)
         }
         .boxed()
     }
@@ -169,6 +185,27 @@ mod tests {
         ]);
         let client = ReqwestClient::new("Randori/test").unwrap();
         assert_eq!(read(&client, &url, true), (200, "hello".into()));
+    }
+
+    /// A timed request's body sets Tokio timers as it is read, which panics
+    /// off the runtime ("no reactor running").
+    #[test]
+    fn a_timed_response_body_is_read_off_the_runtime() {
+        let url = serve(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".into(),
+        ]);
+        let client = ReqwestClient::new("Randori/test").unwrap();
+        let request = http::Request::get(&url)
+            .extension(RequestTimeout(Duration::from_secs(5)))
+            .body(AsyncBody::empty())
+            .unwrap();
+        let body = futures::executor::block_on(async {
+            let mut response = client.send(request).await.unwrap();
+            let mut body = String::new();
+            response.body_mut().read_to_string(&mut body).await.unwrap();
+            body
+        });
+        assert_eq!(body, "hello");
     }
 
     #[test]
