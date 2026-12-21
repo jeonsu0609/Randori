@@ -87,6 +87,11 @@ pub struct WorkspaceSession<'a> {
 
     // operation-specific data, containing a repo view and derived extras
     operation: OperationData,
+
+    /// The operation of the last status the client was sent: a command that
+    /// loads a newer one and returns no status (refused, or nothing to do)
+    /// leaves the client's working-copy counts behind until it is reported.
+    reported_op: Option<OperationId>,
 }
 
 pub(crate) struct WorkspaceData {
@@ -177,6 +182,7 @@ impl WorkerSession {
             is_large,
             is_colocated,
             operation,
+            reported_op: None,
         })
     }
 }
@@ -825,6 +831,16 @@ impl WorkspaceSession<'_> {
             has_external_diff_tool,
             has_external_merge_tool,
         })
+    }
+
+    /// Records that the client has the status of the operation loaded now.
+    pub(crate) fn mark_status_reported(&mut self) {
+        self.reported_op = Some(self.repo().op_id().clone());
+    }
+
+    /// Whether the client has had no status for the operation loaded now.
+    pub(crate) fn status_unreported(&self) -> bool {
+        self.reported_op.as_ref() != Some(self.repo().op_id())
     }
 
     pub(crate) fn format_status(&self) -> messages::RepoStatus {
