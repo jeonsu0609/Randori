@@ -8,14 +8,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use futures::{
-    AsyncReadExt as _, FutureExt as _, SinkExt as _, TryStreamExt as _, future::BoxFuture,
-};
+use futures::future::{BoxFuture, Either};
+use futures::{AsyncReadExt as _, FutureExt as _, TryStreamExt as _};
 use http_client::{AsyncBody, HttpClient, Inner, RedirectPolicy, RequestTimeout, Url, http};
 use reqwest::header::HeaderValue;
 
 pub struct ReqwestClient {
-    /// Follows redirects (reqwest's default, up to ten).
+    /// Follows redirects, up to reqwest's default of ten, whatever limit the
+    /// request names (`FollowLimit`, `FollowAll`): only the image loader and
+    /// the update download ask to follow them, and theirs go once or twice.
     client: reqwest::Client,
     /// For a request that asks not to follow them: reqwest sets the policy
     /// per client, not per request.
@@ -114,12 +115,21 @@ impl HttpClient for ReqwestClient {
             // reqwest reads the body with Tokio's timers and I/O, which panic
             // off the runtime ("no reactor running"), and GPUI's executors are
             // not one: the body is read on the runtime and its chunks are
-            // handed over. The reader dropped, the next send fails and the
-            // reading stops.
-            let (mut chunks, received) = futures::channel::mpsc::channel(4);
+            // handed over. Once the reader is dropped (`within` gives up on a
+            // GitHub request) the reading stops, even while the server sends
+            // nothing, and the connection goes with it.
+            let (chunks, mut received) = tokio::sync::mpsc::channel(4);
             runtime().spawn(async move {
                 loop {
-                    let chunk = match response.chunk().await {
+                    let chunk = {
+                        let closed = std::pin::pin!(chunks.closed());
+                        let next = std::pin::pin!(response.chunk());
+                        match futures::future::select(closed, next).await {
+                            Either::Left(_) => return,
+                            Either::Right((chunk, _)) => chunk,
+                        }
+                    };
+                    let chunk = match chunk {
                         Ok(Some(chunk)) => Ok(chunk),
                         Ok(None) => return,
                         Err(err) => Err(std::io::Error::other(err.without_url())),
@@ -130,6 +140,7 @@ impl HttpClient for ReqwestClient {
                     }
                 }
             });
+            let received = futures::stream::poll_fn(move |cx| received.poll_recv(cx));
             Ok(builder.body(AsyncBody::from_reader(received.into_async_read()))?)
         }
         .boxed()
@@ -206,6 +217,44 @@ mod tests {
             body
         });
         assert_eq!(body, "hello");
+    }
+
+    /// A server that stops halfway through a body: once the reader is
+    /// dropped, the client closes the connection instead of waiting on it.
+    #[test]
+    fn a_dropped_body_closes_a_stalled_connection() {
+        use std::io::Read as _;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (closed, closes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello")
+                .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // 0: the client closed the connection; an error: it timed out
+            let _ = closed.send(matches!(stream.read(&mut [0; 1]), Ok(0)));
+        });
+        let client = ReqwestClient::new("Randori/test").unwrap();
+        futures::executor::block_on(async {
+            let mut response = client.get(&url, AsyncBody::empty(), true).await.unwrap();
+            let mut start = [0; 5];
+            response.body_mut().read_exact(&mut start).await.unwrap();
+            assert_eq!(&start, b"hello");
+        });
+        assert!(
+            closes.recv().unwrap(),
+            "the stalled connection was kept open"
+        );
     }
 
     #[test]
