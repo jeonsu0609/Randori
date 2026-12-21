@@ -1522,6 +1522,70 @@ mod tests {
         Ok(())
     }
 
+    /// the worker holds an older view while another process (the jj CLI) describes the source:
+    /// the command is checked against the repository as it is now and refused, not applied to
+    /// the old commit (a second, divergent copy of the change)
+    #[tokio::test]
+    async fn a_command_checks_its_revisions_against_the_latest_operation() -> anyhow::Result<()> {
+        use crate::messages::RepoConfig;
+        use crate::worker::{Session as _, SessionEvent};
+
+        let repo = mkrepo();
+        let (tx, rx) = std::sync::mpsc::channel::<SessionEvent>();
+        let worker = std::thread::spawn(move || {
+            pollster::block_on(WorkerSession::default().handle_events(&rx))
+        });
+        let (tx_load, rx_load) = std::sync::mpsc::channel::<Result<RepoConfig>>();
+        tx.send(SessionEvent::OpenWorkspace {
+            tx: tx_load,
+            wd: Some(repo.path().to_owned()),
+        })?;
+        rx_load.recv()??;
+
+        let mut other_session = WorkerSession::default();
+        let mut other = other_session.load_workspace(repo.path()).await?;
+        let described = DescribeRevision {
+            id: revs::hunk_child_single(),
+            new_description: "described elsewhere".to_owned(),
+            reset_author: false,
+        }
+        .execute_unboxed(&mut other)
+        .await?;
+        assert_matches!(described, MutationResult::Updated { .. });
+
+        let (tx_result, rx_result) = std::sync::mpsc::channel();
+        tx.send(SessionEvent::ExecuteMutation {
+            tx: tx_result,
+            mutation: Box::new(MoveHunk {
+                from_id: revs::hunk_child_single(),
+                to_id: revs::hunk_sibling().commit,
+                path: TreePath {
+                    repo_path: "hunk_test.txt".to_owned(),
+                    relative_path: "".into(),
+                },
+                hunk: ChangeHunk {
+                    location: ChangeLocation {
+                        from_file: ChangeRange { start: 2, len: 1 },
+                        to_file: ChangeRange { start: 2, len: 1 },
+                    },
+                    lines: MultilineString {
+                        lines: vec!["-line2".to_owned(), "+modified2".to_owned()],
+                    },
+                },
+            }),
+            options: MutationOptions::default(),
+        })?;
+        let result = rx_result.recv()?;
+        assert!(
+            format!("{result:?}").contains("didn't resolve to the expected commit"),
+            "the old commit was rewritten: {result:?}"
+        );
+
+        tx.send(SessionEvent::EndSession)?;
+        worker.join().expect("the worker thread")?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn move_hunk_invalid() -> anyhow::Result<()> {
         let repo = mkrepo();

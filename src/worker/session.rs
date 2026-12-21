@@ -387,7 +387,9 @@ impl Session for WorkspaceSession<'_> {
                     handle_query(&mut state, &self, tx, rx, revset_string, None).await?;
                 }
                 SessionEvent::ExecuteSnapshot { force, tx } => {
-                    let updated_head = self.load_at_head().await?; // alternatively, this could be folded into snapshot so that it's done by all mutations
+                    // `import_and_snapshot` loads the head too; this one tells
+                    // whether another process changed the repository
+                    let updated_head = self.load_at_head().await?;
                     let auto_update_stale = self
                         .data
                         .workspace_settings
@@ -417,6 +419,10 @@ impl Session for WorkspaceSession<'_> {
                     mutation,
                     options,
                 } => {
+                    // the command checks its revisions against the repository as
+                    // it is now: one another process (the jj CLI) has rewritten
+                    // since is refused, not rewritten again as a divergent copy
+                    self.load_at_head().await?;
                     let mut error_message = mutation.as_ref().describe();
                     match AssertUnwindSafe(mutation.execute(&mut self, &options))
                         .catch_unwind()
