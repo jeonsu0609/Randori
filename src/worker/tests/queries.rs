@@ -1499,3 +1499,32 @@ async fn merge_from_first_parent() -> Result<()> {
     );
     Ok(())
 }
+
+/// an unresolvable short-prefixes revset degrades to repo-wide disambiguation, as in jj-cli
+#[tokio::test]
+async fn unresolvable_short_prefixes() -> Result<()> {
+    let repo = mkrepo();
+
+    let mut session = WorkerSession::default();
+    let mut ws = session.load_workspace(repo.path()).await?;
+    ws.override_config(r#"revsets.short-prefixes = "no_such_bookmark""#)
+        .await?;
+
+    ws.format_config()?;
+
+    let all_rows = queries::query_log(&ws, "all()", 100)?;
+    assert_eq!(23, all_rows.rows.len());
+
+    let id = revs::working_copy();
+    let result = queries::query_revisions(
+        &ws,
+        RevSet {
+            from: id.clone(),
+            to: id,
+        },
+    )
+    .await?;
+    assert_matches!(result, RevsResult::Detail { .. });
+
+    Ok(())
+}
