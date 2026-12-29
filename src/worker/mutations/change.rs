@@ -282,7 +282,7 @@ impl Mutation for MoveHunk {
         // - from_tree is modified by extracting the hunk, and its descendants updated (like jj rebase)
         // - to_tree is given the added hunk by doing a 3-way merge (like jj squash)
         let mut tx: jj_lib::transaction::Transaction = ws.start_transaction().await?;
-        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let repo_path = self.path.as_repo_path()?;
 
         // Get the base tree (from's parent) - this is the tree the hunk was computed against
         let from_tree = from.tree();
@@ -491,7 +491,7 @@ impl Mutation for CopyHunk {
 
         let from = ws.resolve_commit_id(&self.from_id)?;
         let to = ws.resolve_change_id(&self.to_id)?;
-        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let repo_path = self.path.as_repo_path()?;
 
         if ws.check_immutable(vec![to.id().clone()])? && !options.ignore_immutable {
             precondition!("Revision is immutable");
@@ -744,10 +744,7 @@ pub(super) fn build_matcher(paths: &[TreePath]) -> Result<Box<dyn Matcher>> {
     if paths.is_empty() {
         Ok(Box::new(EverythingMatcher))
     } else {
-        let repo_paths: Vec<_> = paths
-            .iter()
-            .map(|p| RepoPath::from_internal_string(&p.repo_path))
-            .try_collect()?;
+        let repo_paths: Vec<_> = paths.iter().map(TreePath::as_repo_path).try_collect()?;
         Ok(Box::new(FilesMatcher::new(&repo_paths)))
     }
 }
@@ -804,7 +801,7 @@ impl Mutation for IgnoreNewFiles {
         let mut paths = Vec::new();
         let mut patterns: Vec<String> = Vec::new();
         for path in &self.paths {
-            let path = RepoPath::from_internal_string(&path.repo_path)?.to_owned();
+            let path = path.as_repo_path()?.to_owned();
             if !parent_tree.path_value(&path).await?.is_absent() {
                 precondition!(
                     "{} is in the parent revision too; only files the working copy picked up can be ignored",
@@ -1655,6 +1652,42 @@ mod tests {
 
         tx.send(SessionEvent::EndSession)?;
         worker.join().expect("the worker thread")?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_hunk_rejects_invalid_path() -> anyhow::Result<()> {
+        let repo = mkrepo();
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        // adds a line to an absent file, so it would apply cleanly at any path
+        let hunk = ChangeHunk {
+            location: ChangeLocation {
+                from_file: ChangeRange { start: 0, len: 0 },
+                to_file: ChangeRange { start: 1, len: 1 },
+            },
+            lines: MultilineString {
+                lines: vec!["+added".to_owned()],
+            },
+        };
+
+        for path in ["../a.txt", "dir/../../a.txt", "./a.txt", "..", ""] {
+            let result = MoveHunk {
+                from_id: revs::hunk_child_single(),
+                to_id: revs::hunk_sibling().commit,
+                path: TreePath {
+                    repo_path: path.to_owned(),
+                    relative_path: "".into(),
+                },
+                hunk: hunk.clone(),
+            }
+            .execute_unboxed(&mut ws)
+            .await;
+
+            assert!(result.is_err(), "accepted {path:?}");
+        }
+
         Ok(())
     }
 

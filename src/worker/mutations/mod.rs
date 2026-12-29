@@ -111,11 +111,12 @@ impl Mutation for ExternalDiff {
             }
         };
 
-        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let repo_path = self.path.as_repo_path()?;
         let store = ws.repo().store().clone();
         let left_content = read_file_content(&store, &from_tree, repo_path).await?;
         let right_content = read_file_content(&store, &to_tree, repo_path).await?;
-        let relative_path = repo_path.to_fs_path_unchecked(std::path::Path::new(""));
+        // to_fs_path_unchecked would allow traversal out of the temporary folder
+        let relative_path = repo_path.to_fs_path(std::path::Path::new(""))?;
 
         std::thread::spawn(move || {
             let run = || -> Result<()> {
@@ -207,7 +208,7 @@ impl Mutation for ResolveFile {
         }
 
         let tree = commit.tree();
-        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let repo_path = self.path.as_repo_path()?;
         let value = tree.path_value(repo_path).await?;
         if value.is_resolved() {
             precondition!("{} has no conflict in this revision", self.path.repo_path);
@@ -300,7 +301,7 @@ impl Mutation for ExternalResolve {
         }
 
         let tree = commit.tree();
-        let repo_path = RepoPath::from_internal_string(&self.path.repo_path)?;
+        let repo_path = self.path.as_repo_path()?;
 
         let ui = Ui::null();
         let merge_editor = MergeEditor::from_settings(
@@ -410,6 +411,7 @@ impl Mutation for GitFetch {
             };
 
             let result = auth_ctx.with_callbacks(
+                RemoteName::new(remote_name),
                 Some(progress_sender.clone()),
                 ws.session.enable_askpass,
                 |cb, env| {
@@ -652,6 +654,7 @@ impl Mutation for GitPush {
             };
 
             let result = auth_ctx.with_callbacks(
+                RemoteName::new(remote_name),
                 Some(event_sink.clone()),
                 ws.session.enable_askpass,
                 |cb, env| {
@@ -1123,6 +1126,44 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(out.path().join("left")).unwrap(), before);
         assert_eq!(fs::read_to_string(right).unwrap(), "changed\n");
+        Ok(())
+    }
+
+    /// A path that climbs out of the repository (one a malicious repository
+    /// could name) is refused: the two versions are written under it, so it
+    /// would overwrite a file outside the temporary folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_diff_rejects_escaping_path() -> Result<()> {
+        let repo = mkrepo();
+        let outside = tempfile::tempdir()?;
+        let target = dunce::canonicalize(outside.path())?.join("target.txt");
+        fs::write(&target, "untouched")?;
+
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        // extra parent components stop at the filesystem root, so the temp dir's depth is irrelevant
+        let repo_path = format!("{}{}", [".."; 40].join("/"), target.display());
+        let result = ExternalDiff {
+            id: revs::hunk_child_single(),
+            path: TreePath {
+                repo_path,
+                relative_path: "".into(),
+            },
+            tool: Some(vec!["/usr/bin/true".to_owned()]),
+            from_first_parent: false,
+        }
+        .execute_unboxed(&mut ws)
+        .await;
+
+        // files are written on a background thread, so an accepted path needs time to do damage
+        if result.is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert_eq!(fs::read_to_string(&target)?, "untouched");
+        assert!(result.is_err());
+
         Ok(())
     }
 

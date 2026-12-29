@@ -12,10 +12,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use jj_lib::git::{GitProgress, GitSidebandLineTerminator, GitSubprocessCallback};
+use jj_lib::{
+    git::{GitProgress, GitSidebandLineTerminator, GitSubprocessCallback},
+    ref_name::RemoteName,
+};
 
 use crate::{
-    askpass::serve_askpass,
+    askpass::{credential_key, serve_askpass},
     messages::{
         InputField, InputRequest, InputResponse, MultilineString, mutations::MutationResult,
     },
@@ -24,6 +27,7 @@ use crate::{
 
 pub struct AuthContext {
     input: Option<InputResponse>,
+    current_remote_name: String,
     prompts: Arc<Mutex<Vec<String>>>,
 }
 
@@ -93,25 +97,38 @@ impl AuthContext {
     pub fn new(input: Option<InputResponse>) -> Self {
         Self {
             input,
+            current_remote_name: String::new(),
             prompts: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Run a callback with git authentication and optional progress reporting.
     ///
+    /// Answers are matched to `remote_name` and the prompt together: one
+    /// entered for one remote is never sent to another.
+    ///
     /// When `enable_askpass` is `false`, the askpass IPC server is skipped and
     /// the callback receives an empty environment map. Progress reporting via
     /// `SinkSubprogressCallback` still works regardless.
     pub fn with_callbacks<T>(
         &mut self,
+        remote_name: &RemoteName,
         sink: Option<Arc<dyn crate::worker::EventSink>>,
         enable_askpass: bool,
         f: impl FnOnce(&mut SinkSubprogressCallback, HashMap<OsString, OsString>) -> T,
     ) -> T {
+        // anything left over is from a remote that managed without an answer
+        self.prompts.lock().unwrap().clear();
+
         let mut callback = SinkSubprogressCallback(sink);
+        self.current_remote_name = remote_name.as_str().to_owned();
 
         if enable_askpass {
-            let askpass_handle = serve_askpass(self.input.clone(), Arc::clone(&self.prompts));
+            let askpass_handle = serve_askpass(
+                &self.current_remote_name,
+                self.input.clone(),
+                Arc::clone(&self.prompts),
+            );
             f(&mut callback, askpass_handle.environment.clone())
         } else {
             f(&mut callback, HashMap::new())
@@ -126,11 +143,12 @@ impl AuthContext {
             },
             _ => MutationResult::InputRequired {
                 request: InputRequest {
-                    title: String::from("Git Authentication"),
+                    title: format!("Git Authentication: {}", self.current_remote_name),
                     detail: String::new(),
                     fields: prompts
                         .iter()
                         .map(|prompt| InputField {
+                            key: credential_key(&self.current_remote_name, prompt),
                             label: prompt.clone(),
                             choices: vec![],
                         })
@@ -170,12 +188,21 @@ pub fn get_git_remote_urls(git_repo: &gix::Repository) -> Vec<(String, String)> 
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
-
-    use interprocess::local_socket::{GenericFilePath, Stream, ToFsName as _, traits::Stream as _};
-
     use super::*;
     use assert_matches::assert_matches;
+
+    /// as if the server had been asked something it couldn't answer
+    fn record_prompt(ctx: &mut AuthContext, remote_name: &str, prompt: &str) {
+        let prompts = Arc::clone(&ctx.prompts);
+        ctx.with_callbacks(
+            RemoteName::new(remote_name),
+            None,
+            true,
+            |_cb, _environment| {
+                prompts.lock().unwrap().push(prompt.to_owned());
+            },
+        );
+    }
 
     #[test]
     fn test_into_result_without_auth_required() {
@@ -187,64 +214,29 @@ mod tests {
     }
 
     #[test]
-    fn test_askpass_ipc_with_credentials() {
-        let mut fields = HashMap::new();
-        fields.insert("Password".to_string(), "secret123".to_string());
-        let input = Some(InputResponse { fields });
-        let mut ctx = AuthContext::new(input);
+    fn test_into_result_with_auth_required() {
+        let mut ctx = AuthContext::new(None);
+        record_prompt(&mut ctx, "origin", "Password:");
 
-        ctx.with_callbacks(None, true, |_cb, environment| {
-            let socket_path = environment
-                .get(&OsString::from("GG_ASKPASS_SOCKET"))
-                .expect("socket env set")
-                .clone();
-            let name = socket_path
-                .to_fs_name::<GenericFilePath>()
-                .expect("valid path");
-            let stream = Stream::connect(name).expect("connect");
+        let result = ctx.into_result(anyhow::anyhow!("auth failed"));
 
-            let mut writer = &stream;
-            writeln!(writer, "Password").expect("write");
-            writer.flush().expect("flush");
-
-            let mut response = String::new();
-            BufReader::new(&stream)
-                .read_line(&mut response)
-                .expect("read");
-
-            assert_eq!(response.trim(), "OK:secret123");
+        // what's displayed is just the prompt, since the dialog's title names the remote
+        assert_matches!(result, MutationResult::InputRequired { request } => {
+            assert_eq!(request.title, "Git Authentication: origin");
+            assert_eq!(request.fields.len(), 1);
+            assert_eq!(request.fields[0].key, "origin: Password:");
+            assert_eq!(request.fields[0].label, "Password:");
         });
     }
 
     #[test]
-    fn test_askpass_ipc_without_credentials() {
+    fn test_into_result_only_requests_input_for_failed_remote() {
         let mut ctx = AuthContext::new(None);
+        record_prompt(&mut ctx, "origin", "Enter passphrase for key 'unused':");
+        ctx.with_callbacks(RemoteName::new("other"), None, true, |_cb, _environment| ());
 
-        ctx.with_callbacks(None, true, |_cb, environment| {
-            let socket_path = environment
-                .get(&OsString::from("GG_ASKPASS_SOCKET"))
-                .expect("socket env set")
-                .clone();
-            let name = socket_path
-                .to_fs_name::<GenericFilePath>()
-                .expect("valid path");
-            let stream = Stream::connect(name).expect("connect");
+        let result = ctx.into_result(anyhow::anyhow!("network error"));
 
-            let mut writer = &stream;
-            writeln!(writer, "Username for 'https://github.com':").expect("write");
-            writer.flush().expect("flush");
-
-            let mut response = String::new();
-            BufReader::new(&stream)
-                .read_line(&mut response)
-                .expect("read");
-
-            assert_eq!(response.trim(), "NO");
-        });
-
-        // Prompts are collected after with_callbacks returns
-        let prompts = ctx.prompts.lock().unwrap();
-        assert_eq!(prompts.len(), 1);
-        assert_eq!(prompts[0], "Username for 'https://github.com':");
+        assert_matches!(result, MutationResult::InternalError { .. });
     }
 }
