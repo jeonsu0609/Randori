@@ -1135,6 +1135,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn describe_revision_normalizes_newlines() -> Result<()> {
+        let repo = mkrepo();
+
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        for (input, expected) in [
+            ("none", "none\n"),
+            ("one\n", "one\n"),
+            ("many\n\n\n", "many\n"),
+            ("\n\nleading", "leading\n"),
+            ("subject\n\nbody\n\n", "subject\n\nbody\n"),
+            ("\n\n", ""),
+        ] {
+            let result = DescribeRevision {
+                id: revs::working_copy(),
+                new_description: input.to_owned(),
+                reset_author: false,
+            }
+            .execute_unboxed(&mut ws)
+            .await?;
+            assert_matches!(result, MutationResult::Updated { .. });
+
+            let described = get_by_chid(&ws, &revs::working_copy())?;
+            assert_eq!(described.description(), expected);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn describe_revision_ignores_newline_only_edits() -> Result<()> {
+        let repo = mkrepo();
+
+        let mut session = WorkerSession::default();
+        let mut ws = session.load_workspace(repo.path()).await?;
+
+        for (input, updated) in [("wip", true), ("wip", false), ("wip\n\n", false)] {
+            let result = DescribeRevision {
+                id: revs::working_copy(),
+                new_description: input.to_owned(),
+                reset_author: false,
+            }
+            .execute_unboxed(&mut ws)
+            .await?;
+            if updated {
+                assert_matches!(result, MutationResult::Updated { .. });
+            } else {
+                assert_matches!(result, MutationResult::Unchanged);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn describe_revision_with_snapshot() -> Result<()> {
         let repo = mkrepo();
 
