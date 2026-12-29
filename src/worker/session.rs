@@ -368,7 +368,7 @@ impl Session for WorkspaceSession<'_> {
                     let log_page_size = self
                         .session
                         .force_log_page_size
-                        .unwrap_or(self.data.workspace_settings.query_log_page_size());
+                        .unwrap_or(self.settings().query_log_page_size());
                     let started = handle_query(
                         &mut state,
                         &self,
@@ -393,8 +393,7 @@ impl Session for WorkspaceSession<'_> {
                     // picked up
                     self.load_at_head().await?;
                     let auto_update_stale = self
-                        .data
-                        .workspace_settings
+                        .settings()
                         .get_bool("snapshot.auto-update-stale")
                         .unwrap_or(false);
                     let updated_wc = self.import_and_snapshot(force, auto_update_stale).await?;
@@ -470,8 +469,7 @@ impl Session for WorkspaceSession<'_> {
                     let name: ConfigNamePathBuf = key.iter().collect();
 
                     tx.send(
-                        self.data
-                            .workspace_settings
+                        self.settings()
                             .config()
                             .get_value_with(&name, |value| {
                                 value
@@ -520,12 +518,10 @@ impl Session for WorkspaceSession<'_> {
                         log::warn!("Failed to write config array: {err:#}");
                     }
 
-                    (
-                        self.data.workspace_settings,
-                        self.data.aliases_map,
-                        self.data.fileset_aliases_map,
-                        self.data.query_choices,
-                    ) = read_config(Some(self.workspace.repo_path()))?;
+                    let (settings, aliases_map, fileset_aliases_map) =
+                        read_config(Some(self.workspace.repo_path()))?;
+                    self.reload_config(settings, aliases_map, fileset_aliases_map)
+                        .await?;
                 }
                 SessionEvent::WriteConfigTable { scope, key, values } => {
                     let name: ConfigNamePathBuf = key.iter().collect();
@@ -560,12 +556,10 @@ impl Session for WorkspaceSession<'_> {
                         log::warn!("Failed to write config table: {err:#}");
                     }
 
-                    (
-                        self.data.workspace_settings,
-                        self.data.aliases_map,
-                        self.data.fileset_aliases_map,
-                        self.data.query_choices,
-                    ) = read_config(Some(self.workspace.repo_path()))?;
+                    let (settings, aliases_map, fileset_aliases_map) =
+                        read_config(Some(self.workspace.repo_path()))?;
+                    self.reload_config(settings, aliases_map, fileset_aliases_map)
+                        .await?;
                 }
             };
         }

@@ -74,7 +74,7 @@ fn open<'a>(
         crate::repo_view::bind_keys(cx);
     });
     let path = repo.to_path_buf();
-    let (settings, _, _, _) =
+    let (settings, _, _) =
         gg_lib::read_config(Some(&path)).expect("the repository's config is read");
     let (worker, events) = Worker::spawn(Some(path.clone()), settings).expect("a worker");
     // every revision, as All branches: the rows do not lean on the user's
@@ -101,7 +101,7 @@ fn open<'a>(
 /// loaded.
 fn open_beside(repo: &Path, cx: &mut VisualTestContext) -> Entity<RepoView> {
     let path = repo.to_path_buf();
-    let (settings, _, _, _) =
+    let (settings, _, _) =
         gg_lib::read_config(Some(&path)).expect("the repository's config is read");
     let (worker, events) = Worker::spawn(Some(path.clone()), settings).expect("a worker");
     let query = Some(crate::repo_view::ALL_BRANCHES_QUERY.to_owned());

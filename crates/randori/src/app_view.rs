@@ -359,7 +359,7 @@ impl RandoriApp {
                 .then(|| crate::repo_view::ALL_BRANCHES_QUERY.to_owned())
         });
         let repo_path = gg_lib::config::resolve_repo_path(Some(&path));
-        let (settings, _, _, _) =
+        let (settings, _, _) =
             gg_lib::read_config(repo_path.as_deref()).context("reading jj config")?;
         let (worker, events) = Worker::spawn(Some(path.clone()), settings)?;
         let view =

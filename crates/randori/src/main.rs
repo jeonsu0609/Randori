@@ -138,7 +138,7 @@ fn main() -> Result<()> {
         // Same resolution as GG: an explicit path, or the current directory.
         let workspace = args.workspaces.first().cloned();
         let repo_path = gg_lib::config::resolve_repo_path(workspace.as_deref());
-        let (settings, _, _, _) = gg_lib::read_config(repo_path.as_deref())?;
+        let (settings, _, _) = gg_lib::read_config(repo_path.as_deref())?;
         let (worker, _events) = Worker::spawn(workspace.clone(), settings)?;
         return run_check(&worker, workspace, args.revset);
     }
