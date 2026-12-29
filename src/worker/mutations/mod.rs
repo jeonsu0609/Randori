@@ -20,13 +20,12 @@ use jj_cli::{
 };
 use jj_lib::{
     backend::{CommitId, TreeValue},
-    conflicts::{self, ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedTreeValue},
-    files::{FileMergeHunkLevel, MergeOptions},
+    conflicts::{self, ConflictMaterializeOptions, MaterializedTreeValue},
     git::{
         self, GitFetchRefExpression, GitPushOptions, GitPushRefTargets, GitSettings,
         GitSubprocessOptions, REMOTE_NAME_FOR_LOCAL_GIT_REPO,
     },
-    merge::{Diff, SameChange},
+    merge::Diff,
     merged_tree::MergedTree,
     object_id::ObjectId as ObjectIdTrait,
     op_store,
@@ -113,8 +112,11 @@ impl Mutation for ExternalDiff {
 
         let repo_path = self.path.as_repo_path()?;
         let store = ws.repo().store().clone();
-        let left_content = read_file_content(&store, &from_tree, repo_path).await?;
-        let right_content = read_file_content(&store, &to_tree, repo_path).await?;
+        let materialize_options = ws.conflict_materialize_options();
+        let left_content =
+            read_file_content(&store, &from_tree, repo_path, &materialize_options).await?;
+        let right_content =
+            read_file_content(&store, &to_tree, repo_path, &materialize_options).await?;
         // to_fs_path_unchecked would allow traversal out of the temporary folder
         let relative_path = repo_path.to_fs_path(std::path::Path::new(""))?;
 
@@ -226,7 +228,7 @@ impl Mutation for ResolveFile {
                     name,
                     ws.settings(),
                     ws.env().path_converter().clone(),
-                    ConflictMarkerStyle::Git,
+                    ws.env().conflict_marker_style(),
                 )
                 .context("failed to load jj's built-in merge tool")?;
                 match editor.edit_files(&Ui::null(), &tree, &[repo_path]).await {
@@ -308,7 +310,7 @@ impl Mutation for ExternalResolve {
             &ui,
             ws.settings(),
             ws.env().path_converter().clone(),
-            ConflictMarkerStyle::Git,
+            ws.env().conflict_marker_style(),
         )
         .context("failed to load merge editor config")?;
 
@@ -984,6 +986,7 @@ async fn read_file_content(
     store: &Arc<Store>,
     tree: &MergedTree,
     path: &RepoPath,
+    materialize_options: &ConflictMaterializeOptions,
 ) -> Result<Vec<u8>> {
     let entry = tree.path_value(path).await?;
     match entry.into_resolved() {
@@ -1011,14 +1014,7 @@ async fn read_file_content(
                         &file.contents,
                         &file.labels,
                         &mut content,
-                        &ConflictMaterializeOptions {
-                            marker_style: ConflictMarkerStyle::Git,
-                            marker_len: None,
-                            merge: MergeOptions {
-                                hunk_level: FileMergeHunkLevel::Line,
-                                same_change: SameChange::Accept,
-                            },
-                        },
+                        materialize_options,
                     )?;
                     Ok(content)
                 }

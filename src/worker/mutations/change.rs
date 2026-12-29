@@ -295,7 +295,13 @@ impl Mutation for MoveHunk {
         // Construct the "sibling tree": base_tree with just this hunk applied.
         // This represents a virtual sibling commit containing only the hunk.
         let store = tx.repo().store();
-        let base_content = read_file_content(store, &base_tree, repo_path).await?;
+        let base_content = read_file_content(
+            store,
+            &base_tree,
+            repo_path,
+            &ws.conflict_materialize_options(),
+        )
+        .await?;
         let sibling_content = apply_hunk_to_base(&base_content, &self.hunk)?;
         let sibling_blob_id = store
             .write_file(repo_path, &mut sibling_content.as_slice())
@@ -507,7 +513,13 @@ impl Mutation for CopyHunk {
         }
 
         // read destination content
-        let to_content = read_file_content(store, &to_tree, repo_path).await?;
+        let to_content = read_file_content(
+            store,
+            &to_tree,
+            repo_path,
+            &ws.conflict_materialize_options(),
+        )
+        .await?;
         let to_text = String::from_utf8_lossy(&to_content);
         let to_lines: Vec<&str> = to_text.lines().collect();
 
@@ -562,7 +574,13 @@ impl Mutation for CopyHunk {
 
         // read source content
         let from_tree = from.tree();
-        let from_content = read_file_content(store, &from_tree, repo_path).await?;
+        let from_content = read_file_content(
+            store,
+            &from_tree,
+            repo_path,
+            &ws.conflict_materialize_options(),
+        )
+        .await?;
         let from_text = String::from_utf8_lossy(&from_content);
         let from_lines: Vec<&str> = from_text.lines().collect();
 
@@ -2017,7 +2035,13 @@ mod tests {
         assert!(!header.has_conflict);
         let commit = get_by_chid(&ws, &revs::working_copy())?;
         let path = jj_lib::repo_path::RepoPath::from_internal_string("b.txt")?;
-        let content = read_file_content(ws.repo().store(), &commit.tree(), path).await?;
+        let content = read_file_content(
+            ws.repo().store(),
+            &commit.tree(),
+            path,
+            &ws.conflict_materialize_options(),
+        )
+        .await?;
         assert_eq!(String::from_utf8_lossy(&content), "11\n2\n");
         Ok(())
     }

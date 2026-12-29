@@ -20,10 +20,9 @@ use jj_lib::{
         ContentDiff, DiffHunk, DiffHunkKind, find_line_ranges,
     },
     diff_presentation::LineCompareMode,
-    files::{FileMergeHunkLevel, MergeOptions},
     graph::{GraphEdgeType, GraphNode, TopoGroupedGraph},
     matchers::EverythingMatcher,
-    merge::{Diff, SameChange},
+    merge::Diff,
     merged_tree::{TreeDiffEntry, TreeDiffStream},
     ref_name::{RefNameBuf, RemoteNameBuf, RemoteRefSymbol},
     repo::Repo,
@@ -522,14 +521,7 @@ pub async fn query_revisions_from(
                         &file.contents,
                         &file.labels,
                         &mut hunk_content,
-                        &ConflictMaterializeOptions {
-                            marker_style: ConflictMarkerStyle::Git,
-                            marker_len: None,
-                            merge: MergeOptions {
-                                hunk_level: FileMergeHunkLevel::Line,
-                                same_change: SameChange::Accept,
-                            },
-                        },
+                        &ws.conflict_materialize_options(),
                     )?;
                     let mut hunks = get_unified_hunks(3, &hunk_content, &[])?;
                     if let Some(hunk) = hunks.pop() {
@@ -648,6 +640,7 @@ async fn format_tree_changes(
     conflict_labels: Diff<&ConflictLabels>,
 ) -> Result<()> {
     let store = ws.repo().store();
+    let materialize_options = ws.conflict_materialize_options();
 
     while let Some(TreeDiffEntry { path, values }) = tree_diff.next().await {
         let diff = values?;
@@ -670,7 +663,8 @@ async fn format_tree_changes(
             conflicts::materialize_tree_value(store, &path, after.clone(), conflict_labels.after);
         let (before_value, after_value) = try_join!(before_future, after_future)?;
 
-        let hunks = get_value_hunks(3, &path, before_value, after_value).await?;
+        let hunks =
+            get_value_hunks(3, &path, before_value, after_value, &materialize_options).await?;
 
         changes.push(RevChange {
             path: ws.format_path(path)?,
@@ -687,21 +681,26 @@ async fn get_value_hunks(
     path: &RepoPath,
     left_value: MaterializedTreeValue,
     right_value: MaterializedTreeValue,
+    materialize_options: &ConflictMaterializeOptions,
 ) -> Result<Vec<ChangeHunk>> {
     if left_value.is_absent() {
-        let right_part = get_value_contents(path, right_value).await?;
+        let right_part = get_value_contents(path, right_value, materialize_options).await?;
         get_unified_hunks(num_context_lines, &[], &right_part)
     } else if right_value.is_present() {
-        let left_part = get_value_contents(path, left_value).await?;
-        let right_part = get_value_contents(path, right_value).await?;
+        let left_part = get_value_contents(path, left_value, materialize_options).await?;
+        let right_part = get_value_contents(path, right_value, materialize_options).await?;
         get_unified_hunks(num_context_lines, &left_part, &right_part)
     } else {
-        let left_part = get_value_contents(path, left_value).await?;
+        let left_part = get_value_contents(path, left_value, materialize_options).await?;
         get_unified_hunks(num_context_lines, &left_part, &[])
     }
 }
 
-async fn get_value_contents(path: &RepoPath, value: MaterializedTreeValue) -> Result<Vec<u8>> {
+async fn get_value_contents(
+    path: &RepoPath,
+    value: MaterializedTreeValue,
+    materialize_options: &ConflictMaterializeOptions,
+) -> Result<Vec<u8>> {
     match value {
         MaterializedTreeValue::Absent => Err(anyhow!(
             "Absent path {path:?} in diff should have been handled by caller"
@@ -726,14 +725,7 @@ async fn get_value_contents(path: &RepoPath, value: MaterializedTreeValue) -> Re
                 &file.contents,
                 &file.labels,
                 &mut hunk_content,
-                &ConflictMaterializeOptions {
-                    marker_style: ConflictMarkerStyle::Git,
-                    marker_len: None,
-                    merge: MergeOptions {
-                        hunk_level: FileMergeHunkLevel::Line,
-                        same_change: SameChange::Accept,
-                    },
-                },
+                materialize_options,
             )?;
             Ok(hunk_content)
         }
@@ -1052,7 +1044,13 @@ pub async fn query_file(
         MaterializedTreeValue::OtherConflict { .. } => Some(NOT_A_FILE),
         _ => None,
     };
-    let (bytes, binary) = read_whole(repo_path, value).await?;
+    // the Resolve tab reads the conflict's sides from git's markers, whatever
+    // ui.conflict-marker-style the diffs show
+    let materialize_options = ConflictMaterializeOptions {
+        marker_style: ConflictMarkerStyle::Git,
+        ..ws.conflict_materialize_options()
+    };
+    let (bytes, binary) = read_whole(repo_path, value, &materialize_options).await?;
     // a side with a NUL byte: binary, as an unconflicted file is
     let binary = binary || unwritable == Some(BINARY_SIDE);
     Ok(FileContent {
@@ -1259,7 +1257,11 @@ fn revset_string_literal(text: &str) -> String {
 
 /// File bytes and whether they are binary; other values read as
 /// `get_value_contents` shows them.
-async fn read_whole(path: &RepoPath, value: MaterializedTreeValue) -> Result<(Vec<u8>, bool)> {
+async fn read_whole(
+    path: &RepoPath,
+    value: MaterializedTreeValue,
+    materialize_options: &ConflictMaterializeOptions,
+) -> Result<(Vec<u8>, bool)> {
     match value {
         MaterializedTreeValue::File(MaterializedFileValue { mut reader, .. }) => {
             let mut contents = vec![];
@@ -1274,6 +1276,9 @@ async fn read_whole(path: &RepoPath, value: MaterializedTreeValue) -> Result<(Ve
             let binary = contents[..8000.min(contents.len())].contains(&b'\0');
             Ok((contents, binary))
         }
-        other => Ok((get_value_contents(path, other).await?, false)),
+        other => Ok((
+            get_value_contents(path, other, materialize_options).await?,
+            false,
+        )),
     }
 }
