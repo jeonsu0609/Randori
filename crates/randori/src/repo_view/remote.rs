@@ -387,17 +387,19 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fields: Vec<(String, Entity<InputState>)> = request
+        // each answer goes back under its field's key, which names the remote
+        // that asked: one remote's password is never offered to another
+        let fields: Vec<(String, String, Entity<InputState>)> = request
             .fields
             .iter()
             .map(|field| {
                 let secret = field.label.to_lowercase().contains("pass")
                     || field.label.to_lowercase().contains("token");
                 let state = cx.new(|cx| InputState::new(window, cx).masked(secret));
-                (field.label.clone(), state)
+                (field.key.clone(), field.label.clone(), state)
             })
             .collect();
-        if let Some((_, first)) = fields.first() {
+        if let Some((_, _, first)) = fields.first() {
             let first = first.clone();
             window.defer(cx, move |window, cx| {
                 first.update(cx, |state, cx| state.focus(window, cx));
@@ -417,10 +419,12 @@ impl RepoView {
                     v_flex()
                         .gap_3()
                         .child(div().text_sm().child(detail.clone()))
-                        .children(fields.iter().map(|(name, state)| {
+                        .children(fields.iter().map(|(_, label, state)| {
+                            // an SSH host key prompt runs over several lines,
+                            // its fingerprint among them
                             v_flex()
                                 .gap_1()
-                                .child(div().text_sm().child(name.clone()))
+                                .child(div().text_sm().child(label.clone()))
                                 .child(Input::new(state))
                         })),
                 )
@@ -439,12 +443,22 @@ impl RepoView {
                 .on_ok(move |_, window, cx| {
                     let values: HashMap<String, String> = fields_for_ok
                         .iter()
-                        .map(|(name, state)| (name.clone(), state.read(cx).value().to_string()))
+                        .map(|(key, _, state)| (key.clone(), state.read(cx).value().to_string()))
                         .collect();
-                    let mutation = retry(InputResponse { fields: values });
+                    let mutation = retry(InputResponse {
+                        fields: values.clone(),
+                    });
+                    // a later remote (or a later prompt) may ask again: the
+                    // retry sends what was answered here along with it
+                    let previous = retry.clone();
+                    let next: Retry = Rc::new(move |response: InputResponse| {
+                        let mut fields = values.clone();
+                        fields.extend(response.fields);
+                        previous(InputResponse { fields })
+                    });
                     let label = label.clone();
                     let _ = view.update(cx, |view, cx| {
-                        view.run_mutation(label, mutation, None, window, cx)
+                        view.run_mutation(label, mutation, Some(next), window, cx)
                     });
                     true
                 })

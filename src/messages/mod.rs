@@ -10,7 +10,10 @@ use std::{collections::HashMap, path::Path};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Utc, offset::LocalResult};
-use jj_lib::backend::{Signature, Timestamp};
+use jj_lib::{
+    backend::{Signature, Timestamp},
+    repo_path::RepoPath,
+};
 use serde::{Deserialize, Serialize};
 
 /// Utility type used to abstract crlf/&lt;br&gt;/etc
@@ -49,6 +52,19 @@ impl<T: AsRef<Path>> From<T> for DisplayPath {
 pub struct TreePath {
     pub repo_path: String,
     pub relative_path: DisplayPath,
+}
+
+impl TreePath {
+    /// Paths in requests are untrusted, so mutations must use this instead of parsing `repo_path`.
+    pub fn as_repo_path(&self) -> Result<&RepoPath> {
+        let repo_path = RepoPath::from_internal_string(&self.repo_path)?;
+        if repo_path.is_root() {
+            return Err(anyhow!("the root is not a file path"));
+        }
+        // parsing allows components like `..`, which only the filesystem conversion rejects
+        repo_path.to_fs_path(Path::new(""))?;
+        Ok(repo_path)
+    }
 }
 
 /// A contiguous range of lines in a file.
@@ -345,7 +361,7 @@ pub struct InputRequest {
     pub fields: Vec<InputField>,
 }
 
-/// User-provided values for an [`InputRequest`].
+/// User-provided values for an [`InputRequest`], by [`InputField::key`].
 #[derive(Deserialize, Debug, Clone)]
 pub struct InputResponse {
     pub fields: HashMap<String, String>,
@@ -354,6 +370,7 @@ pub struct InputResponse {
 /// A single field in an [`InputRequest`] form.
 #[derive(Serialize, Debug, Clone)]
 pub struct InputField {
+    pub key: String,
     pub label: String,
     pub choices: Vec<String>,
 }
@@ -361,6 +378,7 @@ pub struct InputField {
 impl From<&str> for InputField {
     fn from(label: &str) -> Self {
         InputField {
+            key: label.to_owned(),
             label: label.to_owned(),
             choices: vec![],
         }
@@ -393,4 +411,36 @@ fn format_timestamp(context: &Timestamp) -> Result<DateTime<FixedOffset>> {
         .ok_or(anyhow!("timezone offset out of bounds"))?;
 
     Ok(utc.with_timezone(&tz))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree_path(repo_path: &str) -> TreePath {
+        TreePath {
+            repo_path: repo_path.to_owned(),
+            relative_path: "".into(),
+        }
+    }
+
+    #[test]
+    fn as_repo_path_accepts_files() {
+        for path in ["file.txt", "dir/sub dir/.file..txt"] {
+            assert_eq!(
+                tree_path(path)
+                    .as_repo_path()
+                    .unwrap()
+                    .as_internal_file_string(),
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn as_repo_path_rejects_invalid_paths() {
+        for path in ["", ".", "..", "../a", "a/../b", "a/.", "/a", "a//b"] {
+            assert!(tree_path(path).as_repo_path().is_err(), "accepted {path:?}");
+        }
+    }
 }

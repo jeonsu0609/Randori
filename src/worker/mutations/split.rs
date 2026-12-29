@@ -10,7 +10,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use jj_lib::{
     backend::TreeValue, commit::conflict_label_for_commits, merge::Merge, merged_tree::MergedTree,
-    object_id::ObjectId as _, repo::Repo, repo_path::RepoPath, rewrite,
+    object_id::ObjectId as _, repo::Repo, rewrite,
 };
 
 use super::change::{HunkMismatch, apply_hunk_to_base, build_matcher, update_tree_entry};
@@ -131,7 +131,7 @@ pub(super) async fn tree_with_changes(
         rewrite::restore_tree(source, base, labels.0, labels.1, matcher.as_ref()).await?
     };
     for file in hunks.iter().filter(|file| !file.hunks.is_empty()) {
-        let repo_path = RepoPath::from_internal_string(&file.path.repo_path)?;
+        let repo_path = file.path.as_repo_path()?;
         let mut content = read_file_content(store, base, repo_path).await?;
         let new_file = content.is_empty();
         // from the bottom up, so the lines a hunk starts at are still the base's
@@ -180,6 +180,7 @@ pub(super) mod tests {
     };
     use anyhow::Result;
     use assert_matches::assert_matches;
+    use jj_lib::repo_path::RepoPath;
     use std::fs;
 
     pub(in crate::worker::mutations) fn tree_path(path: &str) -> TreePath {
