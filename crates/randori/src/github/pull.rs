@@ -68,6 +68,10 @@ pub enum TimelineItem {
         state: ReviewState,
         body: String,
         at: String,
+        /// The line comments it left, as GitHub's page shows them under it.
+        comments: Vec<ReviewComment>,
+        /// How many it left; more than `comments` when GitHub cut the list.
+        comments_total: u64,
     },
     Commit {
         oid: String,
@@ -81,6 +85,24 @@ pub enum TimelineItem {
         text: String,
         at: String,
     },
+}
+
+/// A line comment of a review, in the conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewComment {
+    /// GitHub's node id, which its thread's first comment carries too.
+    pub id: String,
+    /// A reply in a thread another comment started.
+    pub reply: bool,
+    pub path: String,
+    /// Its line in the pull request's diff now, or the line it was left on
+    /// when the diff has moved past it (`outdated`).
+    pub line: Option<u64>,
+    pub outdated: bool,
+    pub body: String,
+    /// The diff around it, to its line, as GitHub gives it (`@@` header
+    /// first).
+    pub diff_hunk: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,6 +122,9 @@ pub struct ThreadComment {
 pub struct ReviewThread {
     /// GitHub's node id, which replies and resolving name.
     pub id: String,
+    /// Its first comment's id: the review that comment came in shows the
+    /// thread in the conversation.
+    pub root: String,
     pub path: String,
     /// The line it is on now; `None` when outdated (the code moved on).
     pub line: Option<u64>,
@@ -311,7 +336,9 @@ fn detail_query() -> String {
           MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {{ totalCount nodes {{
         __typename
         ... on IssueComment {{ author {{ {PERSON} }} body createdAt }}
-        ... on PullRequestReview {{ author {{ {PERSON} }} body state createdAt }}
+        ... on PullRequestReview {{ author {{ {PERSON} }} body state createdAt
+          comments(first: 30) {{ totalCount nodes {{
+            id path line originalLine outdated body diffHunk replyTo {{ id }} }} }} }}
         ... on PullRequestCommit {{ commit {{ oid messageHeadline committedDate
           author {{ name user {{ {PERSON} }} }} }} }}
         ... on MergedEvent {{ actor {{ {PERSON} }} createdAt }}
@@ -322,7 +349,7 @@ fn detail_query() -> String {
       reviewThreads(first: 100) {{ totalCount nodes {{
         id path line diffSide startLine startDiffSide isResolved
         viewerCanReply viewerCanResolve viewerCanUnresolve
-        comments(first: 50) {{ totalCount nodes {{ author {{ {PERSON} }} body createdAt state }} }}
+        comments(first: 50) {{ totalCount nodes {{ id author {{ {PERSON} }} body createdAt state }} }}
       }} }}
       pendingReviews: reviews(states: PENDING, last: 1) {{ nodes {{
         id author {{ login }} comments {{ totalCount }} commit {{ oid }}
@@ -584,12 +611,29 @@ pub fn parse_detail(value: &Value) -> Result<PullDetail> {
                     body: text(&item["body"]),
                     at: text(&item["createdAt"]),
                 },
-                "PullRequestReview" => TimelineItem::Review {
-                    author: person(&item["author"]),
-                    state: review_state(&item["state"])?,
-                    body: text(&item["body"]),
-                    at: text(&item["createdAt"]),
-                },
+                "PullRequestReview" => {
+                    let comments: Vec<_> = nodes(&item["comments"])
+                        .map(|comment| ReviewComment {
+                            id: text(&comment["id"]),
+                            reply: !comment["replyTo"].is_null(),
+                            path: text(&comment["path"]),
+                            line: comment["line"]
+                                .as_u64()
+                                .or_else(|| comment["originalLine"].as_u64()),
+                            outdated: comment["outdated"].as_bool().unwrap_or_default(),
+                            body: text(&comment["body"]),
+                            diff_hunk: text(&comment["diffHunk"]),
+                        })
+                        .collect();
+                    TimelineItem::Review {
+                        author: person(&item["author"]),
+                        state: review_state(&item["state"])?,
+                        body: text(&item["body"]),
+                        at: text(&item["createdAt"]),
+                        comments_total: total(&item["comments"]).max(comments.len() as u64),
+                        comments,
+                    }
+                }
                 "PullRequestCommit" => {
                     let commit = &item["commit"];
                     let user = &commit["author"]["user"];
@@ -619,6 +663,10 @@ pub fn parse_detail(value: &Value) -> Result<PullDetail> {
     let threads = nodes(&pr["reviewThreads"])
         .map(|thread| ReviewThread {
             id: text(&thread["id"]),
+            root: nodes(&thread["comments"])
+                .next()
+                .map(|comment| text(&comment["id"]))
+                .unwrap_or_default(),
             pending: nodes(&thread["comments"])
                 .any(|comment| comment["state"].as_str() == Some("PENDING")),
             can_reply: thread["viewerCanReply"].as_bool().unwrap_or_default(),
@@ -1104,6 +1152,14 @@ mod tests {
                   "author": { "name": "Van", "user": null } } },
                 { "__typename": "IssueComment", "author": null, "body": "hi",
                   "createdAt": "2026-11-01T02:00:00Z" },
+                { "__typename": "PullRequestReview", "author": { "login": "ian", "avatarUrl": null },
+                  "body": "", "state": "COMMENTED", "createdAt": "2026-11-01T04:00:00Z",
+                  "comments": { "totalCount": 40, "nodes": [
+                    { "id": "C1", "path": "src/a.rs", "line": 11, "originalLine": 9, "outdated": false,
+                      "body": "here?", "diffHunk": "@@ -1 +1 @@", "replyTo": null },
+                    { "id": "C2", "path": "src/b.rs", "line": null, "originalLine": 3, "outdated": true,
+                      "body": "gone", "diffHunk": "", "replyTo": { "id": "C0" } }
+                  ] } },
                 { "__typename": "MergedEvent", "actor": { "login": "ian", "avatarUrl": null },
                   "createdAt": "2026-11-02T00:00:00Z" },
                 { "__typename": "ClosedEvent", "actor": { "login": "ian", "avatarUrl": null },
@@ -1111,7 +1167,7 @@ mod tests {
             ] },
             "reviewThreads": { "totalCount": 120, "nodes": [
                 { "path": "src/a.rs", "line": 7, "diffSide": "RIGHT", "isResolved": false,
-                  "comments": { "totalCount": 60, "nodes": [{ "author": { "login": "ray", "avatarUrl": null },
+                  "comments": { "totalCount": 60, "nodes": [{ "id": "C1", "author": { "login": "ray", "avatarUrl": null },
                     "body": "why?", "createdAt": "2026-11-01T03:00:00Z" }] } },
                 { "path": "src/b.rs", "line": null, "diffSide": "LEFT", "isResolved": true,
                   "comments": { "nodes": [] } }
@@ -1142,7 +1198,7 @@ mod tests {
             [Checks::Passing, Checks::Running, Checks::Failing]
         );
         // the merge's own closing is left out, as GitHub's page does
-        assert_eq!(pr.timeline.len(), 3);
+        assert_eq!(pr.timeline.len(), 4);
         assert_eq!(pr.merged_by, None);
         assert!(
             matches!(&pr.timeline[1], TimelineItem::Comment { author, .. } if author.login == "ghost")
@@ -1150,6 +1206,32 @@ mod tests {
         assert!(
             matches!(&pr.timeline[0], TimelineItem::Commit { author, .. } if author.login == "Van")
         );
+        // a review with no body but line comments: the comments come with it,
+        // an outdated one at the line it was left on
+        let TimelineItem::Review {
+            body,
+            comments,
+            comments_total,
+            ..
+        } = &pr.timeline[2]
+        else {
+            panic!("a review: {:?}", pr.timeline[2]);
+        };
+        assert!(body.is_empty());
+        assert_eq!(
+            comments
+                .iter()
+                .map(|c| (c.path.as_str(), c.line, c.outdated, c.reply))
+                .collect::<Vec<_>>(),
+            [
+                ("src/a.rs", Some(11), false, false),
+                ("src/b.rs", Some(3), true, true)
+            ]
+        );
+        // the thread the first comment started
+        assert_eq!(pr.threads[0].root, comments[0].id);
+        assert_eq!(pr.threads[1].root, "");
+        assert_eq!(*comments_total, 40);
         assert_eq!(pr.threads[0].line, Some(7));
         // what GitHub only counts: the view says it is there
         assert_eq!(

@@ -185,7 +185,7 @@ struct Overview {
     facts: Entity<PullFacts>,
     composer: Entity<PullComposer>,
     /// Dropped with the view, so closed pull requests leave nothing behind.
-    _events: [gpui_kit::Subscription; 3],
+    _events: [gpui_kit::Subscription; 4],
 }
 
 impl Overview {
@@ -301,6 +301,10 @@ impl Render for PullComposer {
 /// "Show in the graph", from the side column.
 pub(super) struct ShowHead;
 
+/// A file of the pull request, from a review's line comment in the
+/// conversation: Files changed opens at it.
+pub(super) struct ShowFile(pub(super) String);
+
 /// Text on its way to GitHub, by the box it came from.
 #[derive(Clone)]
 pub(super) enum Sent {
@@ -323,6 +327,7 @@ pub(super) enum OverviewEvent {
 }
 
 impl EventEmitter<ShowHead> for PullFacts {}
+impl EventEmitter<ShowFile> for PullConversation {}
 impl EventEmitter<OverviewEvent> for PullComposer {}
 
 impl RepoView {
@@ -685,6 +690,9 @@ impl RepoView {
                             cx.subscribe(&facts, |view, _, _: &ShowHead, cx| {
                                 view.show_pull_head_now(cx)
                             }),
+                            cx.subscribe(&conversation, |view, _, event: &ShowFile, cx| {
+                                view.show_pull_file(&event.0, cx)
+                            }),
                             cx.subscribe(&composer, |view, _, event, cx| match event {
                                 // the detail at once: GitHub moves the pull
                                 // request's `updatedAt` a moment after a
@@ -805,6 +813,19 @@ impl RepoView {
         pull.diff
             .update(cx, |state, cx| state.scroll_to_file(path.as_ref(), cx));
         cx.notify();
+    }
+
+    /// Files changed at `path`, from a line comment in the conversation; the
+    /// tab alone while the diff loads, or when the file is not in it.
+    fn show_pull_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.set_pull_tab(PullTab::Files, cx);
+        let ix = self.center.pull().and_then(|pull| match &pull.files {
+            Load::Ready(files) => files.iter().position(|file| file.path.as_ref() == path),
+            _ => None,
+        });
+        if let Some(ix) = ix {
+            self.select_pull_file(ix, cx);
+        }
     }
 
     /// "Show in the graph" in the Overview, which has no window to hand over:
@@ -1036,18 +1057,55 @@ fn conversation(detail: &Rc<PullDetail>, cx: &mut Context<PullConversation>) -> 
                     state,
                     body,
                     at,
+                    comments,
+                    comments_total,
                 } => {
                     let (verb, color) = review_words(*state, cx);
-                    if body.trim().is_empty() {
-                        event_row(author, verb, at, Some(color), cx)
+                    // replies show in the thread they answer, as GitHub's
+                    // page has them
+                    let started: Vec<_> = comments.iter().filter(|c| !c.reply).collect();
+                    let more = comments_total.saturating_sub(comments.len() as u64);
+                    if started.is_empty() && more == 0 && body.trim().is_empty() {
+                        let replied = !comments.is_empty() && *state == ReviewState::Commented;
+                        event_row(
+                            author,
+                            if replied { "replied in a thread" } else { verb },
+                            at,
+                            Some(color),
+                            cx,
+                        )
                     } else {
-                        comment_card(
+                        let mut threads: Vec<AnyElement> = started
+                            .iter()
+                            .enumerate()
+                            .map(|(cix, comment)| {
+                                review_thread_block(detail, ix, cix, author, at, comment, cx)
+                            })
+                            .collect();
+                        if more > 0 {
+                            threads.push(
+                                div()
+                                    .px_3()
+                                    .py_1p5()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{more} more comment{} on GitHub",
+                                        if more == 1 { "" } else { "s" }
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        card(
                             pull_id(detail.number, "review", ix),
                             author,
                             verb,
                             at,
-                            body,
+                            (!body.trim().is_empty()).then_some(body.as_str()),
                             Some(color),
+                            threads,
                             cx,
                         )
                     }
@@ -1726,6 +1784,22 @@ fn comment_card(
     accent: Option<Hsla>,
     cx: &App,
 ) -> AnyElement {
+    card(id, author, verb, at, Some(body), accent, vec![], cx)
+}
+
+/// [`comment_card`] with what goes under the text: a review's line comments.
+/// A review without text has only those under its header.
+#[allow(clippy::too_many_arguments)]
+fn card(
+    id: gpui_kit::ElementId,
+    author: &Person,
+    verb: &str,
+    at: &str,
+    body: Option<&str>,
+    accent: Option<Hsla>,
+    below: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .items_start()
@@ -1766,13 +1840,232 @@ fn comment_card(
                                 .child(format!("· {}", ago(at))),
                         ),
                 )
-                .child(
-                    div().px_3().py_2().text_sm().child(
-                        TextView::markdown(id, crate::issue_links::linkify_markdown(body, cx))
-                            .selectable(true),
-                    ),
-                ),
+                .when_some(body, |this, body| {
+                    this.child(
+                        div().px_3().py_2().text_sm().child(
+                            TextView::markdown(id, crate::issue_links::linkify_markdown(body, cx))
+                                .selectable(true),
+                        ),
+                    )
+                })
+                .when(!below.is_empty(), |this| {
+                    this.child(v_flex().p_3().gap_3().children(below))
+                }),
         )
+        .into_any_element()
+}
+
+/// A line of a line comment's diff, as GitHub shows it above the comment.
+#[derive(Debug, PartialEq)]
+struct HunkLine {
+    old: Option<u64>,
+    new: Option<u64>,
+    /// `+`, `-` or ` `.
+    sign: char,
+    text: String,
+}
+
+/// The last `count` lines of `hunk` (GitHub's `diffHunk`: an `@@` header, then
+/// the diff to the commented line), with their numbers.
+fn hunk_tail(hunk: &str, count: usize) -> Vec<HunkLine> {
+    let mut lines = hunk.lines();
+    let Some(header) = lines.next().filter(|line| line.starts_with("@@")) else {
+        return vec![];
+    };
+    // "@@ -12,5 +14,7 @@ context"
+    let start = |prefix: char| {
+        header
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(prefix))
+            .and_then(|range| range.split(',').next()?.parse::<u64>().ok())
+            .unwrap_or(1)
+    };
+    let (mut old, mut new) = (start('-'), start('+'));
+    let mut out = Vec::new();
+    for line in lines {
+        let (sign, text) = match line.chars().next() {
+            Some(sign @ ('+' | '-' | ' ')) => (sign, &line[1..]),
+            // "\ No newline at end of file"
+            Some('\\') => continue,
+            _ => (' ', line),
+        };
+        out.push(HunkLine {
+            old: (sign != '+').then_some(old),
+            new: (sign != '-').then_some(new),
+            sign,
+            text: text.to_owned(),
+        });
+        if sign != '+' {
+            old += 1;
+        }
+        if sign != '-' {
+            new += 1;
+        }
+    }
+    let skip = out.len().saturating_sub(count);
+    out.split_off(skip)
+}
+
+/// A line comment that started a thread, in its review as GitHub's page
+/// shows it: the file, the lines above the comment, and the thread's
+/// comments. Its path opens the file in Files changed, where it is answered.
+fn review_thread_block(
+    detail: &PullDetail,
+    review_ix: usize,
+    cix: usize,
+    author: &Person,
+    at: &str,
+    comment: &gh::ReviewComment,
+    cx: &mut Context<PullConversation>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let thread = detail
+        .threads
+        .iter()
+        .find(|thread| !comment.id.is_empty() && thread.root == comment.id);
+    let mono = theme.mono_font_family.clone();
+    let tag = |text: &'static str, color: Hsla| {
+        div()
+            .flex_none()
+            .px_1p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(color)
+            .text_color(color)
+            .child(text)
+    };
+    let path = comment.path.clone();
+    let header = h_flex()
+        .px_3()
+        .py_1p5()
+        .gap_2()
+        .text_xs()
+        .bg(theme.list_head)
+        .child(
+            div()
+                .id(pull_id(
+                    detail.number,
+                    &format!("review-{review_ix}-path"),
+                    cix,
+                ))
+                .min_w_0()
+                .truncate()
+                .font_family(mono.clone())
+                .cursor_pointer()
+                .hover(|this| this.underline())
+                .child(comment.path.clone())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ShowFile(path.clone())))),
+        )
+        .child(div().flex_1())
+        .when(comment.outdated, |this| {
+            this.child(tag("Outdated", theme.muted_foreground))
+        })
+        .when(thread.is_some_and(|thread| thread.resolved), |this| {
+            this.child(tag("Resolved", theme.success))
+        });
+    let snippet = v_flex()
+        .border_t_1()
+        .border_color(theme.border)
+        .font_family(mono)
+        .text_xs()
+        .children(hunk_tail(&comment.diff_hunk, 4).into_iter().map(|line| {
+            let number = |n: Option<u64>| {
+                div()
+                    .flex_none()
+                    .w(gpui_kit::rems(2.5))
+                    .pr_2()
+                    .text_right()
+                    .text_color(theme.muted_foreground)
+                    .child(n.map(|n| n.to_string()).unwrap_or_default())
+            };
+            h_flex()
+                .when(line.sign == '+', |this| {
+                    this.bg(theme.success.opacity(0.15))
+                })
+                .when(line.sign == '-', |this| this.bg(theme.danger.opacity(0.15)))
+                .child(number(line.old))
+                .child(number(line.new))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{} {}", line.sign, line.text)),
+                )
+        }));
+    // the thread's comments, replies included; the comment alone when the
+    // thread is past what GitHub sent
+    let comments: Vec<(Person, String, String)> = match thread {
+        Some(thread) => thread
+            .comments
+            .iter()
+            .map(|c| (c.author.clone(), c.at.clone(), c.body.clone()))
+            .collect(),
+        None => vec![(author.clone(), at.to_owned(), comment.body.clone())],
+    };
+    let more = thread.map_or(0, |thread| {
+        thread
+            .comments_total
+            .saturating_sub(thread.comments.len() as u64)
+    });
+    v_flex()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .overflow_hidden()
+        .child(header)
+        .child(snippet)
+        .children(
+            comments
+                .into_iter()
+                .enumerate()
+                .map(|(n, (who, when, body))| {
+                    v_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(crate::graph::avatar(
+                                    &who.login,
+                                    who.avatar.clone().map(SharedString::from),
+                                    gpui_kit::px(18.),
+                                    theme.border,
+                                    false,
+                                    cx,
+                                ))
+                                .child(div().font_semibold().child(who.login.clone()))
+                                .child(div().text_color(theme.muted_foreground).child(ago(&when))),
+                        )
+                        .child(
+                            div().text_sm().child(
+                                TextView::markdown(
+                                    pull_id(detail.number, &format!("review-{review_ix}-{cix}"), n),
+                                    crate::issue_links::linkify_markdown(&body, cx),
+                                )
+                                .selectable(true),
+                            ),
+                        )
+                }),
+        )
+        .when(more > 0, |this| {
+            this.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{more} more repl{} on GitHub",
+                        if more == 1 { "y" } else { "ies" }
+                    )),
+            )
+        })
         .into_any_element()
 }
 
@@ -1980,6 +2273,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_line_comment_shows_the_lines_above_it_numbered() {
+        let hunk = "@@ -6,2 +8,4 @@ import\n import a;\n \n+/** doc */\n+const X = 1;";
+        let tail = hunk_tail(hunk, 4);
+        assert_eq!(
+            tail.iter()
+                .map(|l| (l.old, l.new, l.sign))
+                .collect::<Vec<_>>(),
+            [
+                (Some(6), Some(8), ' '),
+                (Some(7), Some(9), ' '),
+                (None, Some(10), '+'),
+                (None, Some(11), '+')
+            ]
+        );
+        assert_eq!(tail[3].text, "const X = 1;");
+        // the last lines only; a deletion has no new number
+        let tail = hunk_tail(
+            "@@ -1,3 +1,1 @@\n-a\n-b\n c\n\\ No newline at end of file",
+            2,
+        );
+        assert_eq!(
+            tail.iter()
+                .map(|l| (l.old, l.new, l.sign))
+                .collect::<Vec<_>>(),
+            [(Some(2), None, '-'), (Some(3), Some(1), ' ')]
+        );
+        assert!(hunk_tail("", 4).is_empty());
+    }
+
+    #[test]
     fn only_a_later_update_counts() {
         // a refresh sent before a write, back after the reload that saw it
         assert!(!later("2026-11-18T07:59:09Z", "2026-11-18T07:59:10Z"));
@@ -1993,6 +2316,7 @@ mod tests {
 
     fn thread(path: &str, line: Option<u64>) -> gh::ReviewThread {
         gh::ReviewThread {
+            root: String::new(),
             id: String::new(),
             start: None,
             pending: false,
