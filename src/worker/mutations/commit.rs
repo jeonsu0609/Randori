@@ -54,6 +54,7 @@ impl Mutation for CommitChanges {
                 ),
                 &self.paths,
                 &self.hunks,
+                &ws.conflict_materialize_options(),
             )
             .await;
             let selected = match selected {
@@ -249,10 +250,18 @@ mod tests {
         .execute_unboxed(&mut ws)
         .await?;
         let store = ws.repo().store().clone();
+        let options = ws.conflict_materialize_options();
         let read = |tree: MergedTree| {
             let store = store.clone();
+            let options = options.clone();
             async move {
-                read_file_content(&store, &tree, RepoPath::from_internal_string("f.txt")?).await
+                read_file_content(
+                    &store,
+                    &tree,
+                    RepoPath::from_internal_string("f.txt")?,
+                    &options,
+                )
+                .await
             }
         };
         let wc = ws.get_commit(ws.wc_id())?;

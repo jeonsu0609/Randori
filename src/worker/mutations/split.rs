@@ -9,8 +9,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use jj_lib::{
-    backend::TreeValue, commit::conflict_label_for_commits, merge::Merge, merged_tree::MergedTree,
-    object_id::ObjectId as _, repo::Repo, rewrite,
+    backend::TreeValue, commit::conflict_label_for_commits, conflicts::ConflictMaterializeOptions,
+    merge::Merge, merged_tree::MergedTree, object_id::ObjectId as _, repo::Repo, rewrite,
 };
 
 use super::change::{HunkMismatch, apply_hunk_to_base, build_matcher, update_tree_entry};
@@ -56,6 +56,7 @@ impl Mutation for SplitRevision {
             ),
             &self.paths,
             &self.hunks,
+            &ws.conflict_materialize_options(),
         )
         .await;
         let selected = match selected {
@@ -123,6 +124,7 @@ pub(super) async fn tree_with_changes(
     labels: (String, String),
     paths: &[TreePath],
     hunks: &[FileHunks],
+    materialize_options: &ConflictMaterializeOptions,
 ) -> Result<MergedTree> {
     let mut tree = if paths.is_empty() {
         base.clone()
@@ -132,7 +134,7 @@ pub(super) async fn tree_with_changes(
     };
     for file in hunks.iter().filter(|file| !file.hunks.is_empty()) {
         let repo_path = file.path.as_repo_path()?;
-        let mut content = read_file_content(store, base, repo_path).await?;
+        let mut content = read_file_content(store, base, repo_path, materialize_options).await?;
         let new_file = content.is_empty();
         // from the bottom up, so the lines a hunk starts at are still the base's
         let mut hunks = file.hunks.clone();
@@ -144,7 +146,7 @@ pub(super) async fn tree_with_changes(
         // so its last line ends as the source's does
         if new_file
             && !content.is_empty()
-            && read_file_content(store, source, repo_path)
+            && read_file_content(store, source, repo_path, materialize_options)
                 .await?
                 .ends_with(b"\n")
         {
@@ -390,10 +392,12 @@ pub(super) mod tests {
         assert_eq!(first.description().trim(), "add c");
         assert_eq!(first.parent_ids(), &[base.id().clone()]);
         let store = ws.repo().store().clone();
+        let options = ws.conflict_materialize_options();
         let f = RepoPath::from_internal_string("f.txt")?;
         let read = |tree| {
             let store = store.clone();
-            async move { read_file_content(&store, &tree, f).await }
+            let options = options.clone();
+            async move { read_file_content(&store, &tree, f, &options).await }
         };
         assert_eq!(read(first.tree()).await?, b"a\nb\nc\n");
         // the rest stays in the working copy: `+d`, and all of g.txt
@@ -473,9 +477,19 @@ pub(super) mod tests {
         let wc = ws.get_commit(ws.wc_id())?;
         let first = ws.get_commit(&wc.parent_ids()[0])?;
         let store = ws.repo().store().clone();
+        let options = ws.conflict_materialize_options();
         let read = |tree, path: &'static str| {
             let store = store.clone();
-            async move { read_file_content(&store, &tree, RepoPath::from_internal_string(path)?).await }
+            let options = options.clone();
+            async move {
+                read_file_content(
+                    &store,
+                    &tree,
+                    RepoPath::from_internal_string(path)?,
+                    &options,
+                )
+                .await
+            }
         };
         // the parent's file still ends without a newline; the new file's
         // line ends as its lines in the revision do

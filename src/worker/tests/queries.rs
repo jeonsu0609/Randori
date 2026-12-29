@@ -3,7 +3,7 @@ use crate::messages::{
     RevSet, StoreRef, TreePath,
     queries::{LogCoordinates, LogLine, RevsResult},
 };
-use crate::worker::{WorkerSession, queries};
+use crate::worker::{WorkerSession, WorkspaceSession, queries};
 use anyhow::Result;
 use assert_matches::assert_matches;
 use std::collections::HashSet;
@@ -189,6 +189,76 @@ async fn revision_with_conflict() -> Result<()> {
     assert!(
         conflict_lines.contains("<<<<<<<") && conflict_lines.contains(">>>>>>>"),
         "Expected conflict markers in conflict hunks, got: {conflict_lines}"
+    );
+
+    Ok(())
+}
+
+/// conflicts are materialized in the user's `ui.conflict-marker-style`
+#[tokio::test]
+async fn revision_with_conflict_uses_configured_marker_style() -> Result<()> {
+    let repo = mkrepo();
+
+    let mut session = WorkerSession::default();
+    let mut ws = session.load_workspace(repo.path()).await?;
+
+    async fn conflict_lines(ws: &WorkspaceSession<'_>) -> Result<String> {
+        let id = revs::conflict_bookmark();
+        let RevsResult::Detail { conflicts, .. } = queries::query_revisions(
+            ws,
+            RevSet {
+                from: id.clone(),
+                to: id,
+            },
+        )
+        .await?
+        else {
+            panic!("Expected RevsResult::Detail");
+        };
+        Ok(conflicts
+            .iter()
+            .flat_map(|c| &c.hunk.lines.lines)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    ws.override_config(r#"ui.conflict-marker-style = "git""#)
+        .await?;
+    let git_lines = conflict_lines(&ws).await?;
+    assert!(
+        git_lines.contains("|||||||") && !git_lines.contains("%%%%%%%"),
+        "Expected git-style markers, got: {git_lines}"
+    );
+
+    ws.override_config(r#"ui.conflict-marker-style = "diff""#)
+        .await?;
+    let diff_lines = conflict_lines(&ws).await?;
+    assert!(
+        diff_lines.contains("%%%%%%%") && !diff_lines.contains("|||||||"),
+        "Expected diff-style markers, got: {diff_lines}"
+    );
+
+    Ok(())
+}
+
+/// the Resolve tab reads a conflicted file's sides from git's markers, so the
+/// file is read with them whatever `ui.conflict-marker-style` the diffs use
+#[tokio::test]
+async fn file_with_conflict_keeps_git_markers() -> Result<()> {
+    let repo = mkrepo();
+
+    let mut session = WorkerSession::default();
+    let mut ws = session.load_workspace(repo.path()).await?;
+    ws.override_config(r#"ui.conflict-marker-style = "diff""#)
+        .await?;
+
+    let conflicted =
+        queries::query_file(&ws, &revs::conflict_bookmark(), &tree_path("b.txt")).await?;
+    assert!(
+        conflicted.text.contains("=======") && !conflicted.text.contains("%%%%%%%"),
+        "Expected git-style markers, got: {}",
+        conflicted.text
     );
 
     Ok(())
