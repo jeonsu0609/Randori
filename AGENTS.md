@@ -6,6 +6,15 @@ that owns jj-lib state and answers queries and mutations. The UI is
 `crates/randori`, built on GPUI and gpui-kit. There is no webview, Tauri or
 TypeScript.
 
+The engine left GG at 0.46.0 and is kept as Randori's own code: GG removed
+`gg_lib` in 0.48, so its fixes are ported by hand. Like GG 0.48, a workspace's
+settings, revset and fileset parsing, short-ID prefixes and immutable heads
+come from jj-frontend's `WorkspaceEnvironment` (`WorkspaceSession::env()`,
+`settings()`), so they behave as the jj CLI's do; a config write reloads it
+(`reload_config`). GG upstream has been reviewed up to `eddf612b` (0.48.1):
+its security fixes and the `WorkspaceEnvironment` change are in, the other
+0.48 fixes are not yet. Fetch GG with `--no-tags`, or its tags come along.
+
 ## Development Commands
 
 ```bash

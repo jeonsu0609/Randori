@@ -225,7 +225,7 @@ impl WorkerSession {
         }
 
         let canonical_location = dunce::canonicalize(location)?;
-        let (settings, _, _, _) = crate::config::read_config(None)?;
+        let (settings, _, _) = crate::config::read_config(None)?;
         let object_hash = read_object_hash(&settings)?;
 
         let (workspace, _) = if colocated {
@@ -290,7 +290,7 @@ impl WorkerSession {
         }
 
         let canonical_location = dunce::canonicalize(location)?;
-        let (settings, _, _, _) = crate::config::read_config(None)?;
+        let (settings, _, _) = crate::config::read_config(None)?;
         let object_hash = read_object_hash(&settings)?;
 
         // init empty

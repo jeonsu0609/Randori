@@ -167,7 +167,7 @@ impl CloneForm {
             }
         };
         let spawned =
-            gg_lib::read_config(None).and_then(|(settings, _, _, _)| Worker::spawn(None, settings));
+            gg_lib::read_config(None).and_then(|(settings, _, _)| Worker::spawn(None, settings));
         let (worker, mut events) = match spawned {
             Ok(spawned) => spawned,
             Err(err) => {
@@ -498,7 +498,7 @@ mod tests {
         git(&["add", "hello.txt"]);
         git(&["commit", "-q", "-m", "first"]);
 
-        let (settings, _, _, _) = gg_lib::read_config(None).expect("jj's config is read");
+        let (settings, _, _) = gg_lib::read_config(None).expect("jj's config is read");
         let (worker, _events) = Worker::spawn(None, settings).expect("a worker");
         let destination = holder.path().join("clone");
         let cloned = worker

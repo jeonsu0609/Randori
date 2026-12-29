@@ -117,7 +117,7 @@ fn date_ordered(
             }
         }
     }
-    let mut known = ws.data.commit_times.borrow_mut();
+    let mut known = ws.commit_times.borrow_mut();
     let times: Vec<i64> = nodes
         .iter()
         .map(|(id, _)| match known.get(id) {
