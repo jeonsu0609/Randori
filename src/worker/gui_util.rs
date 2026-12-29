@@ -20,6 +20,7 @@ use jj_cli::{
 };
 use jj_frontend::{
     git_util::is_colocated_git_workspace,
+    runner::GitImportExportLock,
     workspace_env::{WorkspaceEnvironment, WorkspaceEnvironmentDiagnostics},
 };
 use jj_lib::{
@@ -171,6 +172,10 @@ impl WorkspaceSession<'_> {
         self.env.working_copy_shared_with_git()
     }
 
+    fn lock_git_import_export(&self) -> Result<GitImportExportLock> {
+        Ok(self.env.lock_git_import_export(&self.workspace)?)
+    }
+
     /// reloads the workspace with new config, staying at the current operation
     pub(crate) async fn reload_config(
         &mut self,
@@ -239,6 +244,8 @@ impl WorkspaceSession<'_> {
         // snapshot current workspace before creating the new one, with a gitignore if colocating
         self.import_and_snapshot(true, false).await?;
 
+        let git_import_export_lock = self.lock_git_import_export()?;
+
         let colocate = self.is_colocated() && self.settings().get_bool("git.colocate")?;
         if colocate {
             let subprocess_options = GitSubprocessOptions::from_settings(self.settings())?;
@@ -281,14 +288,17 @@ impl WorkspaceSession<'_> {
             .await?;
         }
 
-        self.finish_transaction(
+        self.finish_transaction_locked(
             tx,
             format!(
                 "create initial working-copy commit in workspace '{}'",
                 workspace_name.as_symbol()
             ),
+            false,
+            &git_import_export_lock,
         )
         .await?;
+        drop(git_import_export_lock);
 
         new_workspace
             .check_out(self.operation.repo.op_id().clone(), None, &new_wc_commit)
@@ -378,6 +388,7 @@ impl WorkspaceSession<'_> {
         // capture before locking the working copy
         let workspace_store = self.repo().loader().workspace_store().clone();
         let is_colocated = self.is_colocated();
+        let git_import_export_lock = self.lock_git_import_export()?;
 
         let mut locked_ws = self.workspace.start_working_copy_mutation().await?;
 
@@ -399,6 +410,7 @@ impl WorkspaceSession<'_> {
             ))
             .await?;
         locked_ws.finish(repo.op_id().clone()).await?;
+        drop(git_import_export_lock);
 
         // the environment captured the old name, which `@` resolves against
         self.env = load_environment(
@@ -1108,9 +1120,26 @@ impl WorkspaceSession<'_> {
     /// button) where the user has deliberately chosen to edit an immutable commit.
     pub(crate) async fn finish_transaction_for_edit(
         &mut self,
+        tx: Transaction,
+        description: impl Into<String>,
+        ignore_immutable: bool,
+    ) -> Result<Option<messages::RepoStatus>> {
+        if !tx.repo().has_changes() {
+            return Ok(None);
+        }
+
+        let git_import_export_lock = self.lock_git_import_export()?;
+        self.finish_transaction_locked(tx, description, ignore_immutable, &git_import_export_lock)
+            .await
+    }
+
+    /// for callers already holding the lock, which isn't reentrant
+    async fn finish_transaction_locked(
+        &mut self,
         mut tx: Transaction,
         description: impl Into<String>,
         ignore_immutable: bool,
+        _git_import_export_lock: &GitImportExportLock,
     ) -> Result<Option<messages::RepoStatus>> {
         if !tx.repo().has_changes() {
             return Ok(None);
@@ -1183,6 +1212,9 @@ impl WorkspaceSession<'_> {
             return Ok(false);
         }
 
+        // held throughout so that the loaded repo stays in sync with the git refs
+        let git_import_export_lock = self.lock_git_import_export()?;
+
         // Git's HEAD is compared with the view this session holds: one older
         // than the repository's (the jj CLI moved HEAD since) would take the
         // move for one made by Git alone and check out a working-copy commit
@@ -1190,19 +1222,25 @@ impl WorkspaceSession<'_> {
         self.load_at_head().await?;
 
         if self.is_colocated() {
-            self.import_git_head().await?;
+            self.import_git_head(&git_import_export_lock).await?;
         }
 
-        let updated_working_copy = self.snapshot_working_copy(auto_update_stale).await?;
+        let updated_working_copy = self
+            .snapshot_working_copy(auto_update_stale, &git_import_export_lock)
+            .await?;
 
         if self.is_colocated() {
-            self.import_git_refs().await?;
+            self.import_git_refs(&git_import_export_lock).await?;
         }
 
         Ok(updated_working_copy)
     }
 
-    async fn snapshot_working_copy(&mut self, auto_update_stale: bool) -> Result<bool> {
+    async fn snapshot_working_copy(
+        &mut self,
+        auto_update_stale: bool,
+        _git_import_export_lock: &GitImportExportLock,
+    ) -> Result<bool> {
         let workspace_name = self.workspace.workspace_name().to_owned();
         let get_wc_commit = |repo: &ReadonlyRepo| -> Result<Option<_>, _> {
             repo.view()
@@ -1381,7 +1419,10 @@ impl WorkspaceSession<'_> {
         )
     }
 
-    async fn import_git_head(&mut self) -> Result<()> {
+    async fn import_git_head(
+        &mut self,
+        git_import_export_lock: &GitImportExportLock,
+    ) -> Result<()> {
         let workspace_name = self.workspace.workspace_name().to_owned();
         let mut tx = cli_util::start_repo_transaction(&self.operation.repo, &workspace_name, &[]);
         git::import_head(
@@ -1423,12 +1464,16 @@ impl WorkspaceSession<'_> {
                 .finish(self.operation.repo.op_id().clone())
                 .await?;
         } else {
-            self.finish_transaction(tx, "import git head").await?;
+            self.finish_transaction_locked(tx, "import git head", false, git_import_export_lock)
+                .await?;
         }
         Ok(())
     }
 
-    async fn import_git_refs(&mut self) -> Result<()> {
+    async fn import_git_refs(
+        &mut self,
+        git_import_export_lock: &GitImportExportLock,
+    ) -> Result<()> {
         let git_settings = GitSettings::from_settings(self.settings())?;
         let remote_settings = self.settings().remote_settings()?;
         let import_options = load_git_import_options(&Ui::null(), &git_settings, &remote_settings)
@@ -1445,7 +1490,8 @@ impl WorkspaceSession<'_> {
 
         // jj's own words for it: the stats are for the log, not the op log
         log::debug!("import git refs: {stats:?}");
-        self.finish_transaction(tx, "import git refs").await?;
+        self.finish_transaction_locked(tx, "import git refs", false, git_import_export_lock)
+            .await?;
         Ok(())
     }
 }
@@ -1809,6 +1855,8 @@ impl WorkspaceSession<'_> {
         }
         let auto_tracking_matcher = self.auto_tracking_matcher()?;
         let is_colocated = self.is_colocated();
+        // as a snapshot holds it: the jj CLI must not move git refs meanwhile
+        let git_import_export_lock = self.lock_git_import_export()?;
         let mut locked_ws = self.workspace.start_working_copy_mutation().await?;
 
         let mut builder = jj_lib::merged_tree_builder::MergedTreeBuilder::new(wc_commit.tree());
@@ -1868,6 +1916,7 @@ impl WorkspaceSession<'_> {
         locked_ws
             .finish(self.operation.repo.op_id().clone())
             .await?;
+        drop(git_import_export_lock);
         Ok(exclude)
     }
 }
